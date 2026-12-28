@@ -39,6 +39,7 @@ pub mod start;
 pub mod switch;
 pub mod taskmgr;
 pub mod tiles;
+pub mod tray_icon;
 pub mod update;
 pub mod when;
 pub mod widget;

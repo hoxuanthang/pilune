@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.107 (fork, 2026-12-28)
+
+- Dark monochrome system tray icons (such as black line icons from Dropbox, Claude or ChatGPT, or solid dark circles with inner dark lettering such as MEGA when Windows is in Light mode) are automatically inverted in luminance on dark surfaces while keeping alpha anti-aliasing and inner detail contrast. Colored icons, already-light icons and icons on light surfaces are left untouched. Both the hidden tray card and pinned tray icons on the bar share the same path.
+- The hovered and keyboard-selected cells in the system tray card have clearer contrast (higher hover highlight plus a subtle outline on the hovered cell), and the hidden tray card draws a subtle 1 px outline on dark surfaces when `thin_border` is off.
+- No new config keys were added, so rolling back to `0.1.106` needs no changes to `config.toml`.
+
 ## 0.1.106 (fork, 2026-12-28)
 
 - Every account in Settings > AI and GitHub > "Accounts on the bar" has a Rename button, including Claude and accounts that are off. Enter or a click elsewhere saves, Esc cancels, and a blank name brings back the default one. The bar, the card, the right-click menu and Settings change at once.

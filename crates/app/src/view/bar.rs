@@ -1073,12 +1073,15 @@ fn cluster_status(cx: &Cx) -> Node<Action> {
 
     let mut outer_kids = Vec::new();
 
+    let bar_surface = cx.bar_surface();
+    let bar_dark = pilune_core::tray_icon::is_dark_surface(bar_surface);
+
     // Phần khay: mũi tên (28 px) và các icon ghim (28×28, gap 2).
     // Khi cả hai cùng hiện, `pins` chồng 2 px mép phải `trb` để khớp `margin-right:-7 + gap:8 + margin-left:-3`.
     match (has_arrow, has_pins) {
         (true, true) => {
             let arrow = part(tray_arrow(cx, h), "tray");
-            let pins = row(cx.app.tray_pinned.iter().map(tray_pin_cell).collect::<Vec<_>>())
+            let pins = row(cx.app.tray_pinned.iter().map(|t| tray_pin_cell(t, bar_surface, bar_dark)).collect::<Vec<_>>())
                 .gap(2.0)
                 .pad(26.0, 0.0, 0.0, 0.0);
             outer_kids.push(
@@ -1092,7 +1095,7 @@ fn cluster_status(cx: &Cx) -> Node<Action> {
             outer_kids.push(part(tray_arrow(cx, h), "tray"));
         }
         (false, true) => {
-            let pins = row(cx.app.tray_pinned.iter().map(tray_pin_cell).collect::<Vec<_>>()).gap(2.0);
+            let pins = row(cx.app.tray_pinned.iter().map(|t| tray_pin_cell(t, bar_surface, bar_dark)).collect::<Vec<_>>()).gap(2.0);
             outer_kids.push(pins);
         }
         (false, false) => {}
@@ -1201,13 +1204,14 @@ fn typing_badge(code: &str, vietnamese: bool) -> Node<Action> {
     row([text(code, 11.5, 700).color(ink)]).size(24.0, 17.0).center().radius(5.0).bg(back)
 }
 
-fn tray_pin_cell(t: &TrayIcon) -> Node<Action> {
+fn tray_pin_cell(t: &TrayIcon, surface: pilune_core::color::Color, dark: bool) -> Node<Action> {
     let zero_rect = Rect { x: 0, y: 0, w: 0, h: 0 };
     let tip = t.tip.as_str();
-    row([super::tray_image(t, TRAY_ICON_MAX)])
+    let hover_bg = if dark { WHITE.alpha(0.22) } else { BLACK.alpha(0.14) };
+    row([super::tray_image(t, TRAY_ICON_MAX, surface)])
         .size(28.0, 28.0)
         .radius(8.0)
-        .hover(WHITE.alpha(0.14))
+        .hover(hover_bg)
         .center()
         .key(tray_key(t.id), Motion::Slide)
         .button(tip, Action::TrayClick(t.id, TrayClick::Left, zero_rect))

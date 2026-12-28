@@ -759,3 +759,152 @@ fn dot6_app_row_and_menu_scenes_render_cleanly() {
         save_png(&bmp_set, &dir.join("settings-apps.png")).unwrap();
     }
 }
+
+#[test]
+fn tray_dark_monochrome_icons_adapt_on_card_and_bar_with_hover_and_border() {
+    use std::sync::Arc;
+    use pilune::frames;
+    use pilune_core::color::{Color, WHITE};
+    use pilune_core::data::{Pic, TrayIcon};
+    use pilune_core::msg::Place;
+    use pilune_ui::RectF;
+    use pilune_ui::node::{Key, Shape};
+
+    let ink = Ink::new().unwrap();
+    let mut app = app(&ink);
+
+    let make = |f: &dyn Fn(u32, u32) -> [u8; 4]| -> Pic {
+        let mut px = Vec::with_capacity(20 * 20 * 4);
+        for y in 0..20 {
+            for x in 0..20 {
+                px.extend_from_slice(&f(x, y));
+            }
+        }
+        Pic(Arc::new(Bitmap { w: 20, h: 20, px }))
+    };
+    let dark_stroke = make(&|x, y| {
+        if (8..12).contains(&x) && (3..17).contains(&y) { [8, 8, 8, 255] } else { [0, 0, 0, 0] }
+    });
+    let mega_like = make(&|x, y| {
+        let dx = x as f32 - 9.5;
+        let dy = y as f32 - 9.5;
+        if dx * dx + dy * dy > 8.5 * 8.5 {
+            return [0, 0, 0, 0];
+        }
+        let in_m = ((6..=7).contains(&x) || (12..=13).contains(&x)) && (6..=13).contains(&y);
+        if in_m { [64, 64, 64, 255] } else { [8, 8, 8, 255] }
+    });
+    let colorful = make(&|x, y| {
+        if (3..17).contains(&x) && (3..17).contains(&y) { [240, 120, 30, 255] } else { [0, 0, 0, 0] }
+    });
+
+    app.tray_hidden = vec![
+        TrayIcon { id: 101, key: "dropbox.exe:1".into(), app: "Dropbox".into(), tip: "Dropbox".into(), icon: Some(dark_stroke.clone()), can_kill: true },
+        TrayIcon { id: 102, key: "megasync.exe:1".into(), app: "MEGA".into(), tip: "MEGA".into(), icon: Some(mega_like.clone()), can_kill: true },
+        TrayIcon { id: 103, key: "icloud.exe:1".into(), app: "iCloud".into(), tip: "iCloud".into(), icon: Some(colorful.clone()), can_kill: true },
+    ];
+    app.tray_pinned = vec![
+        TrayIcon { id: 201, key: "claude.exe:1".into(), app: "Claude".into(), tip: "Claude".into(), icon: Some(dark_stroke.clone()), can_kill: true },
+        TrayIcon { id: 202, key: "icloud.exe:2".into(), app: "iCloud".into(), tip: "iCloud".into(), icon: Some(colorful.clone()), can_kill: true },
+    ];
+
+    fn pic_for_key(n: &Node<Action>, key: Key) -> Option<Pic> {
+        if n.key == Some(key) {
+            return first_pic(n);
+        }
+        if let Kind::Row(k) | Kind::Col(k) | Kind::Stack(k) = &n.kind {
+            for kid in k {
+                if let Some(p) = pic_for_key(kid, key) {
+                    return Some(p);
+                }
+            }
+        }
+        None
+    }
+    fn first_pic(n: &Node<Action>) -> Option<Pic> {
+        if let Kind::Pic(p) = &n.kind {
+            return Some(p.clone());
+        }
+        if let Kind::Row(k) | Kind::Col(k) | Kind::Stack(k) = &n.kind {
+            for kid in k {
+                if let Some(p) = first_pic(kid) {
+                    return Some(p);
+                }
+            }
+        }
+        None
+    }
+    fn has_key(n: &Node<Action>, key: Key) -> bool {
+        if n.key == Some(key) {
+            return true;
+        }
+        if let Kind::Row(k) | Kind::Col(k) | Kind::Stack(k) = &n.kind {
+            return k.iter().any(|kid| has_key(kid, key));
+        }
+        false
+    }
+    fn cell_has_edge(n: &Node<Action>, key: Key) -> bool {
+        fn any_edge(n: &Node<Action>) -> bool {
+            if matches!(n.kind, Kind::Shape(Shape::Edge { .. })) {
+                return true;
+            }
+            if let Kind::Row(k) | Kind::Col(k) | Kind::Stack(k) = &n.kind {
+                return k.iter().any(any_edge);
+            }
+            false
+        }
+        if n.key == Some(key) {
+            return any_edge(n);
+        }
+        if let Kind::Row(k) | Kind::Col(k) | Kind::Stack(k) = &n.kind {
+            return k.iter().any(|kid| cell_has_edge(kid, key));
+        }
+        false
+    }
+
+    // 1. Trên nền tối mặc định: icon tối trong cả bảng khay ẩn lẫn thanh đều sáng lên; icon màu giữ nguyên.
+    let card_node = view::card(&Cx::new(&app, 0, &ink), &Card::Tray);
+    let dropbox_pic = pic_for_key(&card_node, view::tray_key(101)).expect("phải có ảnh Dropbox");
+    let mega_pic = pic_for_key(&card_node, view::tray_key(102)).expect("phải có ảnh MEGA");
+    let icloud_pic = pic_for_key(&card_node, view::tray_key(103)).expect("phải có ảnh iCloud");
+    assert_ne!(dropbox_pic, dark_stroke);
+    assert_ne!(mega_pic, mega_like);
+    assert_eq!(icloud_pic, colorful);
+
+    // Lần dựng tiếp theo tái dùng đúng cùng con trỏ Arc đã cache.
+    let card_node2 = view::card(&Cx::new(&app, 0, &ink), &Card::Tray);
+    assert_eq!(pic_for_key(&card_node2, view::tray_key(101)), Some(dropbox_pic.clone()));
+
+    let status_node = view::cluster(&Cx::new(&app, 0, &ink), view::Cluster::Status);
+    let claude_bar_pic = pic_for_key(&status_node, view::tray_key(201)).expect("phải có ảnh Claude ghim");
+    let icloud_bar_pic = pic_for_key(&status_node, view::tray_key(202)).expect("phải có ảnh iCloud ghim");
+    assert_eq!(claude_bar_pic, dropbox_pic, "cùng đường xử lý và cache cho bảng khay lẫn thanh");
+    assert_eq!(icloud_bar_pic, colorful);
+
+    // 2. Ô đang rê chuột có vòng viền sáng nhẹ, ô không rê chuột không có.
+    app.tray_over = Some(102);
+    let hovered_card = view::card(&Cx::new(&app, 0, &ink), &Card::Tray);
+    assert!(cell_has_edge(&hovered_card, view::tray_key(102)));
+    assert!(!cell_has_edge(&hovered_card, view::tray_key(101)));
+    app.tray_over = None;
+
+    // 3. Khung thẻ khay có viền tách nền tinh tế khi `thin_border = false`, và không vẽ chồng khi `thin_border = true`.
+    let anchor = RectF { x: 1700.0, y: 10.0, w: 28.0, h: 34.0 };
+    let pop_default = frames::pop(&Cx::new(&app, 0, &ink), &Place::Card(Card::Tray), 1920.0, anchor).unwrap();
+    assert!(has_key(&pop_default.content, Key::of("tray-border")));
+
+    app.themes[0].surface.thin_border = true;
+    let pop_thin = frames::pop(&Cx::new(&app, 0, &ink), &Place::Card(Card::Tray), 1920.0, anchor).unwrap();
+    assert!(!has_key(&pop_thin.content, Key::of("tray-border")));
+    app.themes[0].surface.thin_border = false;
+
+    // 4. Khi nền đích là nền sáng: icon đen không bị đảo thành trắng.
+    app.themes[0].top = Color::rgb(0xf2f2f2);
+    app.themes[0].deep = Color::rgb(0xe8e8e8);
+    app.themes[0].surface.bottom = WHITE;
+    let light_card = view::card(&Cx::new(&app, 0, &ink), &Card::Tray);
+    let light_status = view::cluster(&Cx::new(&app, 0, &ink), view::Cluster::Status);
+    assert_eq!(pic_for_key(&light_card, view::tray_key(101)), Some(dark_stroke.clone()));
+    assert_eq!(pic_for_key(&light_card, view::tray_key(102)), Some(mega_like));
+    assert_eq!(pic_for_key(&light_status, view::tray_key(201)), Some(dark_stroke));
+}
