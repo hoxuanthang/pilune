@@ -2,8 +2,10 @@
 
 use pilune::view::{self, Cx};
 use pilune_core::app::App;
+use pilune_core::config::QuotaFrom;
 use pilune_core::data::{Bitmap, Detail, MonitorInfo, Quota, QuotaKind, QuotaState, QuotaWindow, Rect, Tool};
-use pilune_core::msg::{Action, Card, Menu, Tab};
+use pilune_core::monitor::{Account, Link, Refresh, Update, Window};
+use pilune_core::msg::{Action, Card, Event, Menu, Msg, Tab};
 use pilune_core::sample;
 use pilune_ui::node::{Kind, Node};
 use pilune_ui::{Diff, Ink, Laid, compare_with, layout, paint, sample_pic, save_png};
@@ -149,6 +151,98 @@ fn quota_states_and_many_accounts_fit_a_small_screen() {
 
     app.quotas.clear();
     assert!(all(&view::card(&Cx::new(&app, 0, &ink), &Card::Quota)).contains("Chưa thấy công cụ AI"));
+}
+
+/// Năm tài khoản như trang Hạn mức AI thật, số và tên đều bịa.
+fn monitored(ink: &Ink) -> App {
+    let mut app = app(ink);
+    let now = app.unix();
+    let window = |bucket: &str, window: &str, seconds: i64, used: u16| Window {
+        bucket: bucket.into(),
+        window: window.into(),
+        seconds: Some(seconds),
+        used: Some(used),
+        resets_at: Some(now + seconds / 2),
+        observed: Some(now - 60),
+        ..Window::default()
+    };
+    let account = |provider: &str, account: &str, windows| Account {
+        provider: provider.into(),
+        account: account.into(),
+        status: "ok".into(),
+        observed: Some(now - 60),
+        failed: false,
+        windows,
+    };
+    let missing = Window { bucket: "codex".into(), window: "secondary".into(), ..Window::default() };
+    let gemini = |used| vec![window("gemini-5h", "five_hour", 18_000, 1_100), window("gemini-weekly", "seven_day", 604_800, used)];
+    let list = vec![
+        account("claude-code", "a", vec![window("subscription", "five_hour", 18_000, 2_200), window("subscription", "seven_day", 604_800, 3_300)]),
+        account("codex", "a", vec![window("codex", "primary", 2_592_000, 4_400), missing.clone()]),
+        account("codex", "b", vec![missing]),
+        account("antigravity", "a", gemini(5_555)),
+        account("antigravity", "b", gemini(6_600)),
+    ];
+    app.config.quota.source = QuotaFrom::Monitor;
+    app.config.quota.names = [("codex/a".to_string(), "Mẫu".to_string())].into();
+    app.coding.tokens_at = Some(now - 120);
+    app.on(0, Msg::Event(Event::Monitor(Update::Accounts(list))));
+    app
+}
+
+#[test]
+fn every_monitored_account_shows_its_own_numbers() {
+    let ink = Ink::new().unwrap();
+    let mut app = monitored(&ink);
+    app.monitors[0].rect = Rect { x: 0, y: 0, w: 1366, h: 706 };
+    let node = view::card(&Cx::new(&app, 0, &ink), &Card::Quota);
+    let text = all(&node);
+    for want in [
+        "5 giờ 22%", "Tuần 33%", "Codex|Mẫu|", "30 ngày 44%|làm mới 14:05 08/01", "Khoảng phụ|chưa có số", "Codex|b|",
+        "Antigravity|a|", "Tuần 55,55%", "Tuần 66%", "Trang Hạn mức AI, số lúc 14:04", "Làm mới",
+    ] {
+        assert!(text.contains(want), "thiếu '{want}': {text}");
+    }
+    assert!(!text.contains("Tuần 44%") && !text.contains("Đã dùng 0%"), "{text}");
+    let (laid, _) = draw(&ink, &node);
+    assert!(laid.rect.h <= 706.0 - 52.0 - 14.0 + 0.5, "cao {}", laid.rect.h);
+
+    // Đang làm mới thì không còn nút để bấm thêm.
+    app.on(0, Msg::Event(Event::Monitor(Update::Refresh(Refresh::Running))));
+    let text = all(&view::card(&Cx::new(&app, 0, &ink), &Card::Quota));
+    assert!(text.contains("Đang lấy số mới") && !text.contains("Làm mới"), "{text}");
+}
+
+#[test]
+fn claude_tokens_stay_in_the_card_with_the_monitor_on_or_off() {
+    let ink = Ink::new().unwrap();
+    let mut app = monitored(&ink);
+    let tokens = "|Đã dùng|4,2 triệu|Đọc từ bộ đệm|61,8 triệu|Số mới nhất lúc 14:03";
+    let text = all(&view::card(&Cx::new(&app, 0, &ink), &Card::Quota));
+    assert!(text.contains("Token Claude") && text.contains(tokens), "{text}");
+
+    app.on(0, Msg::Event(Event::Monitor(Update::Link(Link::Offline))));
+    let text = all(&view::card(&Cx::new(&app, 0, &ink), &Card::Quota));
+    assert!(text.contains("Không kết nối được trang Hạn mức AI, đang hiện số cũ"), "{text}");
+    assert!(text.contains("30 ngày 44%") && text.contains("số lúc 14:04"), "giữ số lần trước: {text}");
+    assert!(text.contains("Token Claude") && text.contains(tokens), "{text}");
+
+    // Chưa từng đọc được trang lần nào.
+    app.monitor.accounts.clear();
+    app.quotas.clear();
+    let text = all(&view::card(&Cx::new(&app, 0, &ink), &Card::Quota));
+    assert!(text.contains("Không kết nối được trang Hạn mức AI|") && text.contains(tokens), "{text}");
+}
+
+#[test]
+fn the_bar_names_accounts_of_one_tool_and_never_invents_a_zero() {
+    let ink = Ink::new().unwrap();
+    let mut app = monitored(&ink);
+    app.config.quota.show = vec!["codex".into(), "antigravity/b".into()];
+    let bar = |app: &App| words(&view::cluster(&Cx::new(app, 0, &ink), view::Cluster::Quota)).concat();
+    assert_eq!(bar(&app), "Mẫu44%b–66%");
+    app.config.quota.show = vec!["codex/a".into()];
+    assert_eq!(bar(&app), "44%");
 }
 
 #[test]

@@ -1115,6 +1115,9 @@ pub struct Saved {
     pub timer: Option<Timer>,
     pub todos: Vec<Todo>,
     pub quotas: Vec<Quota>,
+    /// Số của trang Hạn mức AI. Để riêng khỏi `quotas`: bản 0.1.103 trở về trước bỏ qua mục lạ, còn giá trị lạ trong
+    /// `quotas` làm nó coi cả file là hỏng.
+    pub monitor: Vec<crate::monitor::Account>,
     pub cleaned: Option<Cleaned>,
     /// App và dự án hay mở, để xếp kết quả tìm. Không lưu từ khoá đã gõ.
     pub uses: Vec<Use>,
@@ -1171,6 +1174,7 @@ impl Saved {
                 self.quotas.push(q);
             }
         }
+        if self.monitor.is_empty() { self.monitor = old.monitor; }
         fn merge_apps(apps: &mut Vec<(String, u32)>, old: Vec<(String, u32)>) {
             for (name, seconds) in old {
                 if let Some((_, s)) = apps.iter_mut().find(|(n, _)| *n == name) {

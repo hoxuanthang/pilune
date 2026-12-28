@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.104 (fork, 2026-12-28)
+
+- AI usage can come from the AI Usage Monitor page running on this PC. Pick it in Settings > AI and GitHub, or set `source = "monitor"` in `[quota]`. Pilune then asks neither Claude Code, Codex, Antigravity nor T3 Code for limits. The default is still to ask the tools.
+- The card lists every account of that page with its own windows, including 30-day ones. Missing numbers are shown as missing, old ones are dimmed, and a passed reset is not counted as 0% until the source confirms it.
+- When the page is closed, the last numbers stay, dimmed, with a message. Pilune does not go back to asking the tools.
+- The page is read every two minutes. It fetches new numbers only when you press Refresh in the card.
+- `[quota.names]` names accounts, `hidden` leaves limits out, and `show` accepts single accounts such as `"codex/work"`. Settings backups leave the names out.
+- Claude tokens today stay in the card and are still counted on this PC, whichever source is used.
+- Reset times a week or more away show the date instead of the weekday.
+- 0.1.103 and older refuse a `config.toml` that has the new `[quota]` keys. Remove `source`, `address`, `hidden` and `[quota.names]` before going back.
+
 ## 0.1.103 (fork, 2026-12-28)
 
 - AIMP shows up on the pill and in the music panel with title, artist, album, cover and progress. Play, pause, previous, next and seeking work, and so do the buttons in its window preview. Nothing needs to be installed or changed in AIMP.

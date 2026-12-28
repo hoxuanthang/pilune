@@ -316,16 +316,28 @@ pub struct Sorting {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
     Machine(crate::msg::Tab),
-    Quota(Tool),
+    /// Tài khoản để trống là mọi tài khoản của công cụ.
+    Quota(Tool, WidgetId),
 }
 
 impl Part {
-    fn key(self) -> &'static str {
+    fn key(self) -> String {
         match self {
-            Part::Machine(crate::msg::Tab::Gpu) => "gpu",
-            Part::Machine(crate::msg::Tab::Ram) => "ram",
-            Part::Machine(_) => "cpu",
-            Part::Quota(tool) => tool.key(),
+            Part::Machine(crate::msg::Tab::Gpu) => "gpu".into(),
+            Part::Machine(crate::msg::Tab::Ram) => "ram".into(),
+            Part::Machine(_) => "cpu".into(),
+            Part::Quota(tool, "") => tool.key().into(),
+            Part::Quota(tool, account) => crate::monitor::key(tool, account),
+        }
+    }
+
+    /// Khớp với một mục trong `show`. Ghi tên công cụ là chọn mọi tài khoản của nó; còn khi hỏi thẳng công cụ
+    /// thì không tách được tài khoản, nên chỉ xét tên công cụ.
+    fn chosen(self, k: &str) -> bool {
+        match self {
+            Part::Quota(tool, "") => k.split('/').next() == Some(tool.key()),
+            Part::Quota(tool, _) => k == tool.key() || k == self.key(),
+            Part::Machine(_) => k == self.key(),
         }
     }
 }
@@ -717,10 +729,10 @@ impl App {
                 if on.is_empty() {
                     return;
                 }
-                let list: Vec<String> = on.iter().map(|p| p.key().into()).collect();
+                let list: Vec<String> = on.iter().map(|p| p.key()).collect();
                 match part {
                     Part::Machine(_) => self.config.machine.show = list.clone(),
-                    Part::Quota(_) => self.config.quota.show = list.clone(),
+                    Part::Quota(..) => self.config.quota.show = list.clone(),
                 }
                 put(fx, id, "show", Value::List(list));
             }
@@ -1361,6 +1373,7 @@ impl App {
                     ("chat", "shortcut") => c.chat.shortcut.clone(),
                     ("chat", "model") => c.chat.model.clone(),
                     ("chat", "address") => c.chat.address.clone(),
+                    ("quota", "address") => c.quota.address.clone(),
                     ("screenshot", "shortcut") => c.screenshot.shortcut.clone(),
                     ("screenshot", "folder") => c.screenshot.folder.clone(),
                     ("downloads", "folder") => c.downloads.folder.clone(),
@@ -1651,13 +1664,18 @@ impl App {
                 let all = [Tab::Cpu, Tab::Gpu, Tab::Ram].into_iter().filter(|t| *t != Tab::Gpu || gpu);
                 (all.map(Part::Machine).collect(), &self.config.machine.show, 1)
             }
+            // Trang Hạn mức AI báo tài khoản nào thì chọn được tài khoản đó, kể cả khi đang thiếu số.
+            "quota" if self.from_monitor() => {
+                let all = self.quotas.iter().map(|q| Part::Quota(q.tool, intern(&q.account)));
+                (all.collect(), &self.config.quota.show, 2)
+            }
             "quota" => {
                 let ready = self.quotas.iter().filter(|q| q.state != QuotaState::NotSignedIn && !q.windows.is_empty());
-                (ready.map(|q| Part::Quota(q.tool)).collect(), &self.config.quota.show, 2)
+                (ready.map(|q| Part::Quota(q.tool, "")).collect(), &self.config.quota.show, 2)
             }
             _ => return vec![],
         };
-        let on = |p: &Part| chosen.iter().any(|k| k == p.key());
+        let on = |p: &Part| chosen.iter().any(|k| p.chosen(k));
         let any = all.iter().any(on);
         all.iter().enumerate().map(|(i, p)| (*p, if any { on(p) } else { i < usual })).collect()
     }
@@ -1858,6 +1876,27 @@ mod tests {
         app.config.machine.show = vec!["gpu".into()];
         app.sample.gpu = None;
         assert_eq!(app.bar_parts("machine"), [(cpu, true), (ram, false)]);
+    }
+
+    #[test]
+    fn each_monitored_account_can_be_put_on_the_bar() {
+        let mut app = app();
+        app.config.quota.source = crate::config::QuotaFrom::Monitor;
+        let account = |provider: &str, account: &str| crate::monitor::Account {
+            provider: provider.into(),
+            account: account.into(),
+            status: "ok".into(),
+            ..Default::default()
+        };
+        app.monitor.accounts = vec![account("claude-code", "a"), account("codex", "a"), account("codex", "b")];
+        app.quotas = app.monitor.quotas(&app.config.quota, 0);
+        let on = |app: &App| app.bar_parts("quota").into_iter().map(|p| p.1).collect::<Vec<_>>();
+        assert_eq!(on(&app), [true, true, false]);
+        app.config.quota.show = vec!["codex".into()];
+        assert_eq!(on(&app), [false, true, true]);
+        run(&mut app, Do::Part(intern("quota"), Part::Quota(Tool::Codex, intern("a"))));
+        assert_eq!(app.config.quota.show, ["codex/b"]);
+        assert_eq!(on(&app), [false, false, true]);
     }
 
     #[test]

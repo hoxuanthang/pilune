@@ -358,11 +358,41 @@ impl Default for MachineBar {
     }
 }
 
-/// Công cụ AI nào hiện trên cụm Hạn mức, theo [`crate::data::Tool::key`]. Trống là hai công cụ đầu tiên.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+/// Số hạn mức AI lấy từ đâu.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuotaFrom {
+    /// Hỏi từng công cụ hoặc T3 Code.
+    #[default]
+    Tools,
+    /// Trang "Hạn mức AI" trên máy này, xem [`crate::monitor`]. Không hỏi công cụ nào.
+    Monitor,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct QuotaBar {
+    pub source: QuotaFrom,
+    pub address: String,
+    /// Công cụ AI nào hiện trên cụm Hạn mức, theo [`crate::data::Tool::key`]. Trống là hai mục đầu tiên.
+    /// Với trang Hạn mức AI thì chọn được từng tài khoản, theo [`crate::monitor::key`].
     pub show: Vec<String>,
+    /// Nhóm của trang Hạn mức AI không hiện ở đâu cả, dạng `công cụ/nhóm`.
+    pub hidden: Vec<String>,
+    /// Tên tài khoản của trang Hạn mức AI, theo [`crate::monitor::key`].
+    pub names: BTreeMap<String, String>,
+}
+
+impl Default for QuotaBar {
+    fn default() -> Self {
+        Self {
+            source: QuotaFrom::Tools,
+            address: crate::monitor::DEFAULT_ADDRESS.into(),
+            show: vec![],
+            hidden: vec![],
+            names: BTreeMap::new(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -1427,8 +1457,19 @@ motion_speed = \"normal\"
 show = [\"cpu\"]
 
 [quota]
+# Where AI usage comes from: \"tools\" (ask Claude Code, Codex, Antigravity or T3 Code) or \"monitor\"
+# (read the AI Usage Monitor page running on this PC and ask no tool).
+source = \"tools\"
+# Address of that page. Only 127.x.x.x and localhost are accepted.
+address = \"http://127.0.0.1:18765\"
 # AIs on the Quota cluster: \"claude\", \"codex\", \"antigravity\", \"opencode\". Empty shows the first two.
+# With \"monitor\", \"codex/<account>\" picks a single account.
 show = []
+# With \"monitor\": limits to leave out, for example \"antigravity/3p-weekly\".
+hidden = []
+
+[quota.names]
+# With \"monitor\": your own account names, for example \"codex/work\" = \"Work\".
 
 [color]
 # Tint the bar with the icon of the app in front, screen by screen.
@@ -1989,6 +2030,18 @@ pub fn export_portable(text: &str) -> Result<ExportReport, String> {
         stripped.push(crate::t!("icon riêng của app ([apps.icons])", "custom app icons ([apps.icons])").into());
     }
 
+    // Tên và mã tài khoản là chuyện riêng của người dùng.
+    if let Some(t) = doc.get_mut("quota").and_then(as_table) {
+        let names = t.remove("names").is_some_and(|i| i.as_table_like().is_some_and(|n| !n.is_empty()));
+        let before = t.get("show").and_then(|i| i.as_array()).map_or(0, |a| a.len());
+        if let Some(show) = t.get_mut("show").and_then(|i| i.as_array_mut()) {
+            show.retain(|v| v.as_str().is_none_or(|s| !s.contains('/')));
+        }
+        if names || t.get("show").and_then(|i| i.as_array()).map_or(0, |a| a.len()) != before {
+            stripped.push(crate::t!("tài khoản AI ([quota].names, show)", "AI accounts ([quota].names, show)").into());
+        }
+    }
+
     let mut dropped_app_paths = false;
     for (sec, key) in [
         ("apps", "pinned"),
@@ -2127,6 +2180,26 @@ mod tests {
         assert_eq!(cfg.start.pinned, Some(vec![]));
         assert_eq!(cfg.tray.pinned, Some(vec![]));
         assert_eq!(cfg.sites.server[0].name, "api");
+    }
+
+    #[test]
+    fn quota_source_is_the_tools_until_the_user_picks_the_monitor() {
+        for text in ["", "[quota]\nshow = [\"codex\"]", DEFAULT] {
+            let q = parse(text).unwrap().quota;
+            assert_eq!((q.source, q.address.as_str()), (QuotaFrom::Tools, crate::monitor::DEFAULT_ADDRESS));
+        }
+        assert_eq!(parse(DEFAULT).unwrap().quota, QuotaBar::default());
+        assert!(parse("[quota]\nsource = \"web\"").is_err());
+
+        let src = "[quota]\nshow = [\"claude\", \"codex/a\"]\n\n[quota.names]\n\"codex/a\" = \"Work\"\n";
+        let edited = edit(src, &Edit::Put("quota".into(), "source".into(), Value::Text("monitor".into()))).unwrap();
+        let q = parse(&edited).unwrap().quota;
+        assert_eq!((q.source, q.names["codex/a"].as_str()), (QuotaFrom::Monitor, "Work"));
+
+        let report = export_portable(&edited).unwrap();
+        assert!(!report.toml.contains("codex/a") && !report.toml.contains("Work"), "{}", report.toml);
+        assert_eq!(parse(&report.toml).unwrap().quota.show, ["claude"]);
+        assert_eq!(report.stripped.len(), 1);
     }
 
     #[test]

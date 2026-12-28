@@ -427,6 +427,8 @@ fn fmt_reset_bytes_weekday_date_greeting() {
     assert_eq!(fmt::reset(&c, NOW + 4_200), "15:15");
     assert_eq!(fmt::reset(&c, NOW + 327_300), "09:00 thứ 2");
     assert_eq!(fmt::reset(&c, NOW + 545_700), "21:40 thứ 4");
+    assert_eq!(fmt::reset(&c, NOW + 30 * 86_400), "14:05 23/01", "xa hơn một tuần thì ghi ngày, không ghi thứ");
+    assert_eq!(fmt::reset(&c, NOW - 8 * 86_400), "14:05 16/12");
     // Chủ nhật (thứ 5 + 3 ngày = CN)
     assert_eq!(fmt::reset(&c, NOW + 3 * 86_400 - 5 * 3_600 - 5 * 60), "09:00 chủ nhật");
     // Lệch giây giữa phút vẫn tính đúng phút làm mới.

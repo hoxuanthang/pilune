@@ -8,11 +8,12 @@ use crate::coding::Coding;
 use crate::settings::Settings;
 use crate::widget::Widgets;
 use crate::color::{Color, Theme};
-use crate::config::{Config, Edit, OpenBy};
+use crate::config::{Config, Edit, OpenBy, QuotaFrom};
 use crate::control::Control;
 use crate::data::*;
 use crate::dock::{self, Dock};
 use crate::lyrics::{self, LyricsState};
+use crate::monitor;
 use crate::msg::{Action, Card, ControlPage, Effect, Event, Hot, Look, Menu, Msg, Page, Place, Set, Sorted, Tab, TrayNav, Why};
 use crate::pill::{CODE_MS, DOWNLOAD_BEFORE_MEDIA_MS, ERROR_MS, FEEDBACK_MS, News, PillBox};
 pub use crate::pill::CalendarPill;
@@ -40,6 +41,8 @@ const HOVER_CLOSE_MS: Ms = 500;
 const SEEK_DELAY_MS: Ms = 150;
 const SEEK_HOLD_MS: Ms = 300;
 const IDLE_QUOTA_MS: Ms = 30 * 60 * 1000;
+/// Đọc trang Hạn mức AI chỉ là hỏi một server trên máy này, không tốn lượt hỏi của công cụ nào.
+const MONITOR_QUOTA_MS: Ms = 2 * 60 * 1000;
 const CLEAN_DONE_MS: Ms = 1_800;
 const TRAY_KILL_CONFIRM_MS: Ms = 3_000;
 const AUTO_CLEAN_GAP_MS: Ms = 10 * 60 * 1000;
@@ -329,7 +332,9 @@ pub struct App {
     pub trees: Trees,
     /// Đã lọc và xếp theo mục 4.3. `None` là không có nguồn.
     pub agents: Option<Vec<Agent>>,
+    /// Hạn mức để vẽ, theo nguồn đang chọn trong `[quota] source`.
     pub quotas: Vec<Quota>,
+    pub monitor: monitor::State,
     pub notices: Vec<Notice>,
     pub reply_values: Vec<String>,
     pub sending: Option<u32>,
@@ -482,7 +487,9 @@ pub(crate) struct State {
 
 impl App {
     pub fn new(config: Config, saved: Saved) -> Self {
-        let quotas = saved.quotas.clone();
+        let from_monitor = config.quota.source == QuotaFrom::Monitor;
+        let monitor = monitor::State::new(saved.monitor.clone());
+        let quotas = if from_monitor { monitor.quotas(&config.quota, 0) } else { saved.quotas.clone() };
         let timer_restored = saved.timer.is_some();
         let pill = saved.timer.as_ref().map_or(Pill::Date, |t| Pill::Timer(t.clone()));
         let mut app = Self {
@@ -534,6 +541,7 @@ impl App {
             terminal_shells: None,
             terminal_alert: None,
             quotas,
+            monitor,
             notices: Vec::new(),
             reply_values: Vec::new(),
             sending: None,
@@ -620,7 +628,7 @@ impl App {
                 seen_agents: false,
                 prev_agents: HashMap::new(),
                 armed_resets: Vec::new(),
-                idle_quota_at: IDLE_QUOTA_MS,
+                idle_quota_at: if from_monitor { MONITOR_QUOTA_MS } else { IDLE_QUOTA_MS },
                 clean_done_until: None,
                 last_clean_ms: None,
                 app_kill_until: 0,
@@ -679,7 +687,7 @@ impl App {
                 self.watch_detail(&mut fx);
                 self.watch_control(&mut fx);
                 if self.state.idle_quota_at <= now {
-                    self.state.idle_quota_at = now.saturating_add(IDLE_QUOTA_MS);
+                    self.state.idle_quota_at = now.saturating_add(self.quota_gap());
                 }
             }
             Msg::Event(Event::Fullscreen(mon, true)) => {
@@ -692,7 +700,7 @@ impl App {
                 self.advance_timers(now, &mut fx);
                 self.set_fullscreen(mon, false, &mut fx);
                 if !self.any_fullscreen() && self.state.idle_quota_at <= now {
-                    self.state.idle_quota_at = now.saturating_add(IDLE_QUOTA_MS);
+                    self.state.idle_quota_at = now.saturating_add(self.quota_gap());
                 }
             }
             Msg::Event(Event::Config(cfg)) => {
@@ -1521,7 +1529,10 @@ impl App {
         self.coding_clock(fx);
         crate::widget::time::prune_events(self, fx);
 
-        if !prev_has_clock && !self.quotas.is_empty() {
+        if self.from_monitor() {
+            // Số già đi theo giờ dù trang chưa báo gì mới.
+            self.load_quotas();
+        } else if !prev_has_clock && !self.quotas.is_empty() {
             self.arm_quota_resets();
         }
 
@@ -1608,7 +1619,17 @@ impl App {
         if self.config.pill.pages != cfg.pill.pages && let Some(s) = &mut self.settings {
             s.delete_page = false;
         }
+        let quota = cfg.quota != self.config.quota;
+        let source = (cfg.quota.source, &cfg.quota.address) != (self.config.quota.source, &self.config.quota.address);
         self.config = cfg;
+        if source {
+            self.monitor.link = monitor::Link::Waiting;
+            self.monitor.refresh = monitor::Refresh::Idle;
+            self.state.idle_quota_at = now.saturating_add(self.quota_gap());
+        }
+        if quota {
+            self.load_quotas();
+        }
         self.pill_page = self.page_index();
         self.config.apps.sanitize_groups();
         if motion_changed {
@@ -1958,8 +1979,10 @@ impl App {
             }
             Event::Recovered(old) => {
                 self.saved.recover(*old);
-                self.quotas = self.saved.quotas.clone();
-                if self.state.has_clock { self.arm_quota_resets(); }
+                if self.monitor.accounts.is_empty() {
+                    self.monitor.accounts.clone_from(&self.saved.monitor);
+                }
+                self.load_quotas();
                 self.on_event(now, Event::Saved(Box::new(self.saved.clone())), fx);
             }
             Event::Saved(saved) => {
@@ -1983,11 +2006,11 @@ impl App {
                 } else {
                     self.state.timer_restored = false;
                 }
-                if self.quotas.is_empty() && !self.saved.quotas.is_empty() {
-                    self.quotas = self.saved.quotas.clone();
-                    if self.state.has_clock {
-                        self.arm_quota_resets();
-                    }
+                if self.monitor.accounts.is_empty() {
+                    self.monitor.accounts.clone_from(&self.saved.monitor);
+                }
+                if self.quotas.is_empty() {
+                    self.load_quotas();
                 }
             }
             Event::Theme(mon, theme) => {
@@ -2157,8 +2180,16 @@ impl App {
                 self.on_agents(now, opt, fx);
                 self.awake_check(fx);
             }
+            // Nguồn cũ có thể trả lời muộn sau khi người dùng đã đổi nguồn.
             Event::Quota(tool, list) => {
-                self.on_quota(tool, list, fx);
+                if !self.from_monitor() {
+                    self.on_quota(tool, list, fx);
+                }
+            }
+            Event::Monitor(update) => {
+                if self.from_monitor() {
+                    self.on_monitor(update, fx);
+                }
             }
             Event::Sample(sample) => {
                 self.on_sample(now, sample, fx);
@@ -2507,6 +2538,12 @@ impl App {
                     _ => None,
                 };
                 self.set_open(next, fx);
+            }
+            Action::RefreshQuota => {
+                if self.from_monitor() && self.monitor.refresh != monitor::Refresh::Running {
+                    self.monitor.refresh = monitor::Refresh::Running;
+                    fx.push(Effect::RefreshQuota(Why::Asked));
+                }
             }
             Action::Dismiss => {
                 self.state.hover_open = None;
@@ -3385,12 +3422,52 @@ impl App {
         self.control_moved(before.as_ref(), fx);
     }
 
+    /// Số hạn mức lấy từ trang Hạn mức AI chứ không từ các công cụ.
+    pub fn from_monitor(&self) -> bool {
+        self.config.quota.source == QuotaFrom::Monitor
+    }
+
+    fn quota_gap(&self) -> Ms {
+        if self.from_monitor() { MONITOR_QUOTA_MS } else { IDLE_QUOTA_MS }
+    }
+
+    /// Dựng lại hạn mức để vẽ từ nguồn đang chọn.
+    fn load_quotas(&mut self) {
+        self.quotas = if self.from_monitor() {
+            self.monitor.quotas(&self.config.quota, self.unix())
+        } else {
+            self.saved.quotas.clone()
+        };
+        if self.state.has_clock {
+            self.arm_quota_resets();
+        }
+    }
+
+    fn on_monitor(&mut self, update: monitor::Update, fx: &mut Vec<Effect>) {
+        match update {
+            monitor::Update::Accounts(list) => {
+                self.monitor.link = monitor::Link::Ok;
+                if self.saved.monitor != list {
+                    self.saved.monitor.clone_from(&list);
+                    fx.push(Effect::Save(Box::new(self.saved.clone())));
+                }
+                self.monitor.accounts = list;
+            }
+            monitor::Update::Link(link) => self.monitor.link = link,
+            monitor::Update::Refresh(refresh) => self.monitor.refresh = refresh,
+        }
+        self.load_quotas();
+    }
+
     fn request_quota(&mut self, now: Ms, why: Why, fx: &mut Vec<Effect>) {
         // Người dùng tự mở thẻ thì vẫn hỏi, dù màn hình kia đang có phim toàn màn hình.
         if self.away || (self.any_fullscreen() && why != Why::CardOpened) {
             return;
         }
-        self.state.idle_quota_at = now.saturating_add(IDLE_QUOTA_MS);
+        if why == Why::CardOpened && self.monitor.refresh != monitor::Refresh::Running {
+            self.monitor.refresh = monitor::Refresh::Idle;
+        }
+        self.state.idle_quota_at = now.saturating_add(self.quota_gap());
         let effect = Effect::RefreshQuota(why);
         if !fx.contains(&effect) {
             fx.push(effect);
@@ -6739,6 +6816,81 @@ mod tests {
         // 30 phút không có gì kể từ lần hỏi ở 60_000 -> Idle ở 1_860_000.
         let fx = app.on(60_000 + 30 * 60 * 1000, Msg::Event(Event::Wake));
         assert!(fx.contains(&Effect::RefreshQuota(Why::Idle)));
+    }
+
+    fn monitored(json: &str) -> (App, Vec<Effect>) {
+        let mut app = mk_app(); // unix = 10_000 at now = 0
+        let mut cfg = app.config.clone();
+        cfg.quota.source = QuotaFrom::Monitor;
+        app.on(10, Msg::Event(Event::Config(Box::new(cfg))));
+        let list = monitor::accounts(json).unwrap();
+        let fx = app.on(20, Msg::Event(Event::Monitor(monitor::Update::Accounts(list))));
+        (app, fx)
+    }
+
+    const TWO: &str = r#"{"accounts":[{"provider":"codex","account":"a","status":"ok"},{"provider":"codex","account":"b","status":"ok"}]}"#;
+
+    #[test]
+    fn the_monitor_replaces_tools_and_keeps_their_saved_numbers_apart() {
+        let (mut app, fx) = monitored(TWO);
+        assert!(fx.iter().any(|e| matches!(e, Effect::Save(s) if s.monitor.len() == 2 && s.quotas.is_empty())));
+        assert_eq!(app.quotas.iter().map(|q| q.account.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+
+        // Lượt hỏi công cụ về muộn thì bỏ.
+        app.on(30, Msg::Event(Event::Quota(Tool::Codex, vec![])));
+        assert_eq!(app.quotas.len(), 2);
+
+        // Đọc lại y như cũ thì không ghi file.
+        let list = app.monitor.accounts.clone();
+        let fx = app.on(40, Msg::Event(Event::Monitor(monitor::Update::Accounts(list))));
+        assert!(!fx.iter().any(|e| matches!(e, Effect::Save(_))));
+
+        // Trang tắt: giữ số lần trước và báo là cũ.
+        app.on(50, Msg::Event(Event::Monitor(monitor::Update::Link(monitor::Link::Offline))));
+        assert_eq!((app.quotas.len(), app.quotas[0].state), (2, QuotaState::Stale));
+
+        // Đổi lại nguồn cũ thì không còn dính số của trang, và tin của trang bị bỏ.
+        let mut cfg = app.config.clone();
+        cfg.quota.source = QuotaFrom::Tools;
+        app.on(60, Msg::Event(Event::Config(Box::new(cfg))));
+        app.on(70, Msg::Event(Event::Monitor(monitor::Update::Accounts(vec![]))));
+        assert!(app.quotas.is_empty() && app.monitor.accounts.len() == 2);
+    }
+
+    #[test]
+    fn the_monitor_is_read_often_but_only_a_click_asks_for_new_numbers() {
+        let (mut app, _) = monitored(TWO);
+        let asked = |fx: &[Effect]| -> Vec<Why> {
+            fx.iter().filter_map(|e| if let Effect::RefreshQuota(why) = e { Some(*why) } else { None }).collect()
+        };
+        for i in 1..=5 {
+            let fx = app.on(20 + i * MONITOR_QUOTA_MS, Msg::Event(Event::Wake));
+            assert_eq!(asked(&fx), [Why::Idle]);
+        }
+        let now = 20 + 5 * MONITOR_QUOTA_MS;
+        let fx = app.on(now + 1, Msg::Do(0, Action::Open(Place::Card(Card::Quota))));
+        assert_eq!(asked(&fx), [Why::CardOpened]);
+        assert_eq!(asked(&app.on(now + 2, Msg::Do(0, Action::RefreshQuota))), [Why::Asked]);
+        assert_eq!(asked(&app.on(now + 3, Msg::Do(0, Action::RefreshQuota))), [], "đang chạy thì không gửi thêm");
+        app.on(now + 4, Msg::Event(Event::Monitor(monitor::Update::Refresh(monitor::Refresh::Partial))));
+        assert_eq!(asked(&app.on(now + 5, Msg::Do(0, Action::RefreshQuota))), [Why::Asked]);
+
+        let mut tools = mk_app();
+        assert_eq!(asked(&tools.on(1, Msg::Do(0, Action::RefreshQuota))), []);
+    }
+
+    #[test]
+    fn claude_tokens_keep_their_own_source_and_time_whatever_the_monitor_says() {
+        let (mut app, _) = monitored(TWO);
+        let fx = app.on(100, Msg::Do(0, Action::Open(Place::Card(Card::Quota))));
+        assert!(fx.iter().any(|e| matches!(e, Effect::Look(look) if look.tokens)), "mở thẻ vẫn đếm token");
+        app.on(110, Msg::Event(Event::Monitor(monitor::Update::Link(monitor::Link::Offline))));
+        app.clock.year = 2026;
+        let tokens = Tokens { used: 1, cached: 2, from: 9_000 };
+        app.on(5_000, Msg::Event(Event::Tokens(Some(tokens))));
+        assert_eq!((app.coding.tokens, app.coding.tokens_at), (Some(tokens), Some(10_005)));
+        app.on(9_000, Msg::Event(Event::Monitor(monitor::Update::Accounts(vec![]))));
+        assert_eq!((app.coding.tokens, app.coding.tokens_at), (Some(tokens), Some(10_005)));
     }
 
     // ---- Dọn RAM ----
