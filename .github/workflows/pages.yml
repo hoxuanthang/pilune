@@ -14,6 +14,8 @@ permissions:
 
 jobs:
   deploy:
+    # Bản fork không có trang web riêng.
+    if: github.repository == 'JunnDung/pilune'
     runs-on: ubuntu-latest
     permissions:
       contents: read

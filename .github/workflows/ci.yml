@@ -2,6 +2,7 @@ name: Windows
 on:
   push:
     branches: [main]
+  pull_request:
 
 # Đẩy liên tiếp thì chỉ giữ lượt mới nhất.
 concurrency:

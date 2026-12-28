@@ -72,11 +72,17 @@ struct Kept {
 impl Kept {
     fn read(dir: &Path) -> Option<Self> {
         let v: serde_json::Value = serde_json::from_slice(&fs::read(dir.join("ready.json")).ok()?).ok()?;
+        // Bản gốc JunnDung/pilune dùng chung thư mục này và không ghi nguồn. Bộ cài nó tải sẵn không được đè lên bản fork.
+        if v["source"] != update::DOWNLOADS {
+            return None;
+        }
         Some(Self { version: v["version"].as_str()?.into(), sha256: v["sha256"].as_str()?.into(), tried: v["tried"].as_bool()? })
     }
 
     fn write(&self, dir: &Path) -> io::Result<()> {
-        let v = serde_json::json!({ "version": self.version, "sha256": self.sha256, "tried": self.tried });
+        let v = serde_json::json!({
+            "source": update::DOWNLOADS, "version": self.version, "sha256": self.sha256, "tried": self.tried
+        });
         fs::write(dir.join("ready.json"), v.to_string())
     }
 
@@ -417,6 +423,27 @@ mod tests {
         assert!(!install_from(&dir.0, "0.1.0", || true, run), "đã thử một lần thì chờ người dùng bấm");
         assert_eq!(runs.get(), 1);
         assert!(Kept::waiting(&dir.0, "0.1.0").is_some_and(|k| k.tried));
+    }
+
+    #[test]
+    fn an_installer_left_by_the_original_pilune_is_never_run() {
+        let dir = Dir::new("ban-goc");
+        let r = release(b"bo cai goc");
+        download(&r, &dir.0, |_| {}).unwrap();
+        assert!(Kept::waiting(&dir.0, "0.1.0").is_some());
+
+        let ready = |source: Option<&str>| {
+            let mut v = serde_json::json!({ "version": r.version, "sha256": r.sha256, "tried": false });
+            if let Some(source) = source {
+                v["source"] = source.into();
+            }
+            fs::write(dir.0.join("ready.json"), v.to_string()).unwrap();
+        };
+        for source in [None, Some("https://github.com/JunnDung/pilune/releases/download/")] {
+            ready(source);
+            assert_eq!(Kept::waiting(&dir.0, "0.1.0"), None);
+            assert!(!install_from(&dir.0, "0.1.0", || true, |_| panic!("không được chạy bộ cài của bản gốc")));
+        }
     }
 
     #[test]

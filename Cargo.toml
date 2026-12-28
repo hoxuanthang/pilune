@@ -4,7 +4,8 @@ members = ["crates/core", "crates/platform", "crates/ui", "crates/app", "crates/
 default-members = ["crates/core", "crates/platform", "crates/ui", "crates/app", "crates/clean"]
 
 [workspace.package]
-version = "0.1.0"
+# Bản fork dùng số cuối từ 100 trở lên để phân biệt với bản gốc. Bộ cập nhật chỉ đọc được dạng x.y.z.
+version = "0.1.100"
 edition = "2024"
 publish = false
 license = "GPL-3.0-or-later"

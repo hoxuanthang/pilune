@@ -1,0 +1,49 @@
+name: Installer
+on:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: installer-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          rustup update stable --no-self-update
+          rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # package.ps1 không dùng --locked, nên báo lỗi ở đây nếu Cargo.lock đã cũ.
+      - run: cargo fetch --locked
+      - run: .\tools\package.ps1
+        shell: pwsh
+      - name: Check the version and write the SHA-256
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = ((cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages | Where-Object name -eq 'pilune').version
+          foreach ($file in 'dist\Pilune-Setup.exe', 'target\release\pilune.exe', 'target\release\pilune-clean.exe') {
+            $stamped = (Get-Item $file).VersionInfo.ProductVersion
+            if ($stamped -ne $version) { throw "$file is stamped $stamped, Cargo.toml says $version" }
+          }
+          $sha = (Get-FileHash dist\Pilune-Setup.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$sha  Pilune-Setup.exe" | Set-Content dist\Pilune-Setup.exe.sha256 -Encoding ascii
+          "Pilune $version`n`nSHA-256 of ``Pilune-Setup.exe``: ``$sha``" | Add-Content $env:GITHUB_STEP_SUMMARY
+          Write-Host "Pilune $version, SHA-256: $sha"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Pilune-Setup
+          path: |
+            dist/Pilune-Setup.exe
+            dist/Pilune-Setup.exe.sha256
+          if-no-files-found: error

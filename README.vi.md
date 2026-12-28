@@ -20,6 +20,9 @@
 
 <div align="center"><a href="docs/media/pilune.mp4">Xem phim có tiếng</a> (2:12)</div>
 
+> [!IMPORTANT]
+> Đây là bản sửa đổi từ [JunnDung/pilune](https://github.com/JunnDung/pilune), thay đổi từ ngày 2026-12-28 và đánh số từ `x.y.100` trở lên. Bản này chỉ cập nhật từ [bản phát hành của fork](https://github.com/hoxuanthang/pilune/releases). Các liên kết bên dưới vẫn dẫn về dự án gốc.
+
 > [!NOTE]
 > Pilune còn mới. Bản này đang chạy trên máy người viết nhưng chưa thử trên nhiều máy khác. Nếu gặp lỗi, bạn [báo giúp](https://github.com/JunnDung/pilune/issues/new/choose) nhé. Một lệnh là taskbar Windows trở lại bất cứ lúc nào.
 
