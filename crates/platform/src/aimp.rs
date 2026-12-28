@@ -337,7 +337,9 @@ fn run(name: &str, ready: &mpsc::Sender<isize>, tell: &dyn Fn(Option<Player>)) {
             due = Some(now + LOOK);
             continue;
         };
-        (track, due) = (false, None);
+        track = false;
+        // Notifications handled while waiting for answers no longer wake the loop by themselves.
+        due = INBOX.with_borrow(|b| b.dirty).then(|| now + GATHER);
         if last.as_ref().is_none_or(|old| old.differs(&next)) {
             last = Some(next.clone());
             tell(Some(next));
