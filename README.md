@@ -238,7 +238,7 @@ Every animation below is Pilune drawing its own interface. Almost everything can
 <img src="docs/media/agents.webp" width="100%" alt="An agent asking for approval, then finishing">
 
 - **Agents:** the coding agents running in T3 Code, and which one waits for approval or an answer. Pilune tells you when one finishes and opens its thread.
-- **AI usage:** 5-hour and weekly limits of Claude, Codex and Antigravity, several accounts each, with the reset time and whether the rest will last at your current pace. If you run AI Usage Monitor on this PC, Pilune can read its page instead of asking each tool.
+- **AI usage:** 5-hour and weekly limits of Claude, Codex and Antigravity, several accounts each, with the reset time and whether the rest will last at your current pace. If you run AI Usage Monitor on this PC, Pilune can read its page instead of asking each tool, and you pick which accounts are on the bar and drag them into order.
 - **Projects:** branch, uncommitted files and unpushed commits. Open in VS Code, T3 Code or the terminal.
 - **GitHub:** pull requests, review requests, checks and your contribution graph, through the `gh` you already signed in to.
 - **Dev ports and Docker:** what listens on which port. Open it, stop it, start and stop containers.

@@ -408,9 +408,15 @@ impl State {
     }
 }
 
-/// Tên một tài khoản trong [`QuotaBar::names`] và [`QuotaBar::show`], ví dụ `"codex/work"`.
+/// Tên một tài khoản trong [`QuotaBar::names`], [`QuotaBar::show`] và [`QuotaBar::accounts`], ví dụ `"codex/work"`.
 pub fn key(tool: Tool, account: &str) -> String {
     format!("{}/{account}", tool.key())
+}
+
+/// Ngược lại của [`key`]. `None` là không chỉ một tài khoản cụ thể.
+pub fn parse_key(key: &str) -> Option<(Tool, &str)> {
+    let (tool, account) = key.split_once('/')?;
+    Some((*TOOLS.iter().find(|t| t.key() == tool)?, account)).filter(|x| !x.1.is_empty())
 }
 
 /// Tên để hiện: tên người dùng đặt, không thì mã của trang khi công cụ có nhiều tài khoản.

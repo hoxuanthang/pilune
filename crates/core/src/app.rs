@@ -381,6 +381,8 @@ pub struct App {
     pub taskmgr: Option<crate::taskmgr::TaskMgrState>,
     /// Cụm trên thanh đang được kéo đi.
     pub sorting: Option<crate::settings::Sorting>,
+    /// Tài khoản AI đang được kéo đổi chỗ.
+    pub account_sorting: Option<crate::settings::AccountSorting>,
     /// Icon app đang được kéo đổi chỗ trên thanh.
     pub app_sorting: Option<AppSorting>,
     /// App đang được kéo trong hàng của một nhóm.
@@ -574,6 +576,7 @@ impl App {
             settings: None,
             taskmgr: None,
             sorting: None,
+            account_sorting: None,
             app_sorting: None,
             group_sorting: None,
             group_preview: None,
@@ -869,6 +872,7 @@ impl App {
         let near = self.state.bar_near.or(self.state.pill_hovered.filter(|_| !apart));
         let held = (self.open.as_ref().filter(of_bar).map(|o| o.monitor))
             .or(self.sorting.as_ref().and_then(|s| s.bar))
+            .or(self.account_sorting.as_ref().and_then(|s| s.bar))
             .or(self.app_sorting.as_ref().map(|s| s.monitor))
             .or(self.group_sorting.as_ref().map(|s| s.monitor))
             .or(near.filter(|&mon| self.bar_up == Some(mon)));
@@ -1616,6 +1620,7 @@ impl App {
         if self.tile_sorting.take().is_some() {
             self.keep_panel(false);
         }
+        self.account_sorting = None;
         if self.config.pill.pages != cfg.pill.pages && let Some(s) = &mut self.settings {
             s.delete_page = false;
         }

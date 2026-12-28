@@ -312,6 +312,19 @@ pub struct Sorting {
     before: (Vec<String>, Vec<String>),
 }
 
+/// Tài khoản của trang Hạn mức AI đang được kéo đổi chỗ. `quota.accounts` đổi theo từng bước kéo, thả ra mới ghi.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AccountSorting {
+    /// Theo [`crate::monitor::key`].
+    pub key: String,
+    /// Màn hình có thanh đang bị kéo. `None` là kéo trong Cài đặt.
+    pub bar: Option<MonitorId>,
+    /// `quota.accounts` lúc chưa kéo, trống khi người dùng chưa từng chọn.
+    before: Vec<String>,
+    /// Thứ tự lúc bắt đầu kéo.
+    start: Vec<String>,
+}
+
 /// Một phần của cụm mà người dùng chọn hiện hay không trên thanh.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
@@ -321,7 +334,7 @@ pub enum Part {
 }
 
 impl Part {
-    fn key(self) -> String {
+    pub fn key(self) -> String {
         match self {
             Part::Machine(crate::msg::Tab::Gpu) => "gpu".into(),
             Part::Machine(crate::msg::Tab::Ram) => "ram".into(),
@@ -374,6 +387,8 @@ pub enum Do {
     Part(WidgetId, Part),
     /// Một bước kéo cụm có mã `id`. Mốc có thể là một cụm khác, hoặc [`LEFT_END`], [`RIGHT_END`].
     Sort { id: u64, step: Sorted, bar: bool },
+    /// Một bước kéo tài khoản AI có mã `id`, trên thanh hoặc trong Cài đặt.
+    AccountSort { id: u64, step: Sorted, bar: bool },
     /// Thêm một ô vào cuối bảng chính của pill, hoặc bỏ ô đó.
     Tile(WidgetId, bool),
     PillPage(usize),
@@ -720,6 +735,7 @@ impl App {
                     self.set_open(None, fx);
                 }
             }
+            Do::Part(_, part @ Part::Quota(_, account)) if !account.is_empty() => self.toggle_account(part, fx),
             Do::Part(id, part) => {
                 let mut on: Vec<Part> = self.bar_parts(id).into_iter().filter(|p| p.1).map(|p| p.0).collect();
                 match on.iter().position(|p| *p == part) {
@@ -737,6 +753,7 @@ impl App {
                 put(fx, id, "show", Value::List(list));
             }
             Do::Sort { id, step, bar } => self.sort_cluster(id, step, bar.then_some(mon), fx),
+            Do::AccountSort { id, step, bar } => self.sort_account(id, step, bar.then_some(mon), fx),
             Do::Query(text) => {
                 if let Some(s) = &mut self.settings {
                     s.query = text;
@@ -1469,6 +1486,96 @@ impl App {
         }
     }
 
+    /// Người dùng đã tự chọn tài khoản nào của trang Hạn mức AI nằm trên thanh.
+    pub fn picks_accounts(&self) -> bool {
+        self.from_monitor() && self.config.quota.accounts.iter().any(|k| crate::monitor::parse_key(k).is_some())
+    }
+
+    /// Trang Hạn mức AI đang có tài khoản này.
+    pub fn account_on_page(&self, key: &str) -> bool {
+        self.quotas.iter().any(|q| crate::monitor::key(q.tool, &q.account) == key)
+    }
+
+    /// Các tài khoản đang chọn, theo thứ tự trên thanh. Chưa từng chọn thì là những gì thanh đang hiện theo `show`.
+    fn picked_accounts(&self) -> Vec<String> {
+        let c = &self.config.quota;
+        if self.picks_accounts() {
+            return c.accounts.clone();
+        }
+        let mut list: Vec<String> = self.bar_parts("quota").into_iter().filter(|p| p.1).map(|p| p.0.key()).collect();
+        // Tài khoản đã ghi tên trong `show` mà trang tạm không có thì không được mất chỗ.
+        for k in c.show.iter().filter(|k| crate::monitor::parse_key(k).is_some()) {
+            if !list.contains(k) {
+                list.push(k.clone());
+            }
+        }
+        list
+    }
+
+    fn put_accounts(&self, fx: &mut Vec<Effect>) {
+        put(fx, "quota", "accounts", Value::List(self.config.quota.accounts.clone()));
+    }
+
+    /// Bật thì tài khoản nằm cuối hàng. Tài khoản cuối cùng còn trên trang thì không tắt được.
+    fn toggle_account(&mut self, part: Part, fx: &mut Vec<Effect>) {
+        let key = part.key();
+        let mut list = self.picked_accounts();
+        if list.contains(&key) {
+            list.retain(|k| *k != key);
+            if list.is_empty() || (self.account_on_page(&key) && !list.iter().any(|k| self.account_on_page(k))) {
+                return;
+            }
+        } else {
+            list.push(key);
+        }
+        self.config.quota.accounts = list;
+        self.put_accounts(fx);
+    }
+
+    fn sort_account(&mut self, carried: u64, step: Sorted, bar: Option<MonitorId>, fx: &mut Vec<Effect>) {
+        if step == Sorted::Start {
+            if !self.from_monitor() {
+                return;
+            }
+            let start = self.picked_accounts();
+            let Some(key) = start.iter().find(|k| code(k) == carried).cloned() else { return };
+            let before = std::mem::replace(&mut self.config.quota.accounts, start.clone());
+            self.account_sorting = Some(AccountSorting { key, bar, before, start });
+            self.dock = None;
+            self.set_open(None, fx);
+            return;
+        }
+        let Some(sorting) = &self.account_sorting else { return };
+        let list = &mut self.config.quota.accounts;
+        match step {
+            Sorted::Start | Sorted::Over(_) => {}
+            Sorted::Near(slot, after) => {
+                if slot == code(&sorting.key) || !list.iter().any(|k| code(k) == slot) {
+                    return;
+                }
+                list.retain(|k| *k != sorting.key);
+                let at = list.iter().position(|k| code(k) == slot).map_or(list.len(), |i| i + usize::from(after));
+                list.insert(at, sorting.key.clone());
+            }
+            // Kéo ra ngoài không bỏ tài khoản: thả ở đó thì mọi thứ về chỗ cũ.
+            Sorted::Away => list.clone_from(&sorting.start),
+            Sorted::Cancel => {
+                list.clone_from(&sorting.before);
+                self.account_sorting = None;
+            }
+            Sorted::Drop => {
+                let moved = *list != sorting.start;
+                if !moved {
+                    list.clone_from(&sorting.before);
+                }
+                self.account_sorting = None;
+                if moved {
+                    self.put_accounts(fx);
+                }
+            }
+        }
+    }
+
     /// Danh sách đang có của một khoá mà cửa sổ Cài đặt cho thêm bớt từng dòng.
     fn list(&self, section: &str, key: &str) -> Vec<String> {
         let c = &self.config;
@@ -1663,6 +1770,19 @@ impl App {
                 let gpu = self.sample.gpu.is_some();
                 let all = [Tab::Cpu, Tab::Gpu, Tab::Ram].into_iter().filter(|t| *t != Tab::Gpu || gpu);
                 (all.map(Part::Machine).collect(), &self.config.machine.show, 1)
+            }
+            // Đã tự chọn: đúng thứ tự đã xếp, kể cả tài khoản trang đang không có, rồi tới các tài khoản đang ẩn.
+            "quota" if self.picks_accounts() => {
+                let chosen = self.config.quota.accounts.iter().filter_map(|k| crate::monitor::parse_key(k));
+                let chosen = chosen.map(|(tool, account)| (Part::Quota(tool, intern(account)), true));
+                let rest = self.quotas.iter().map(|q| (Part::Quota(q.tool, intern(&q.account)), false));
+                let mut out: Vec<(Part, bool)> = vec![];
+                for p in chosen.chain(rest) {
+                    if !out.iter().any(|o| o.0 == p.0) {
+                        out.push(p);
+                    }
+                }
+                return out;
             }
             // Trang Hạn mức AI báo tài khoản nào thì chọn được tài khoản đó, kể cả khi đang thiếu số.
             "quota" if self.from_monitor() => {
@@ -1882,21 +2002,120 @@ mod tests {
     fn each_monitored_account_can_be_put_on_the_bar() {
         let mut app = app();
         app.config.quota.source = crate::config::QuotaFrom::Monitor;
-        let account = |provider: &str, account: &str| crate::monitor::Account {
-            provider: provider.into(),
-            account: account.into(),
-            status: "ok".into(),
-            ..Default::default()
-        };
-        app.monitor.accounts = vec![account("claude-code", "a"), account("codex", "a"), account("codex", "b")];
-        app.quotas = app.monitor.quotas(&app.config.quota, 0);
+        on_page(&mut app, &[("claude-code", "a"), ("codex", "a"), ("codex", "b")]);
         let on = |app: &App| app.bar_parts("quota").into_iter().map(|p| p.1).collect::<Vec<_>>();
         assert_eq!(on(&app), [true, true, false]);
         app.config.quota.show = vec!["codex".into()];
         assert_eq!(on(&app), [false, true, true]);
         run(&mut app, Do::Part(intern("quota"), Part::Quota(Tool::Codex, intern("a"))));
-        assert_eq!(app.config.quota.show, ["codex/b"]);
-        assert_eq!(on(&app), [false, false, true]);
+        assert_eq!((&app.config.quota.accounts[..], &app.config.quota.show[..]), (&["codex/b".to_string()][..], &["codex".to_string()][..]));
+        assert_eq!(bar(&app), ["codex/b"]);
+    }
+
+    fn on_page(app: &mut App, list: &[(&str, &str)]) {
+        let account = |&(provider, account): &(&str, &str)| crate::monitor::Account {
+            provider: provider.into(),
+            account: account.into(),
+            status: "ok".into(),
+            ..Default::default()
+        };
+        app.monitor.accounts = list.iter().map(account).collect();
+        app.quotas = app.monitor.quotas(&app.config.quota, 0);
+    }
+
+    /// Các tài khoản được chọn, theo thứ tự trên thanh.
+    fn bar(app: &App) -> Vec<String> {
+        app.bar_parts("quota").into_iter().filter(|p| p.1).map(|p| p.0.key()).collect()
+    }
+
+    const PAGE: [(&str, &str); 4] = [("claude-code", "main"), ("codex", "a"), ("codex", "b"), ("codex", "c")];
+
+    fn picking() -> App {
+        let mut app = app();
+        app.config.quota.source = crate::config::QuotaFrom::Monitor;
+        app.config.quota.show = vec!["claude".into(), "codex".into()];
+        on_page(&mut app, &PAGE);
+        app
+    }
+
+    fn saved(list: &[&str]) -> [Effect; 1] {
+        let list = Value::List(list.iter().map(|s| s.to_string()).collect());
+        [Effect::EditConfig(Edit::Put("quota".into(), "accounts".into(), list))]
+    }
+
+    #[test]
+    fn picked_accounts_keep_their_order_and_place() {
+        let mut app = picking();
+        let toggle = |app: &mut App, tool, account: &str| run(app, Do::Part(intern("quota"), Part::Quota(tool, intern(account))));
+        assert_eq!(bar(&app), ["claude/main", "codex/a", "codex/b", "codex/c"], "chưa chọn thì vẫn theo show");
+        assert_eq!(toggle(&mut app, Tool::Codex, "b"), saved(&["claude/main", "codex/a", "codex/c"]));
+
+        // Tài khoản mới xuất hiện thì ẩn, không đụng tới lựa chọn cũ. Bật lên thì nằm cuối.
+        let more: Vec<_> = PAGE.into_iter().chain([("antigravity", "x")]).collect();
+        on_page(&mut app, &more);
+        assert_eq!(bar(&app), ["claude/main", "codex/a", "codex/c"]);
+        assert_eq!(app.bar_parts("quota").len(), 5, "tài khoản ẩn vẫn có trong danh sách để bật");
+        assert_eq!(toggle(&mut app, Tool::Antigravity, "x"), saved(&["claude/main", "codex/a", "codex/c", "antigravity/x"]));
+
+        // Trang tạm thiếu hai tài khoản: vẫn giữ chỗ, và đổi tài khoản khác không làm mất chúng.
+        on_page(&mut app, &[("claude-code", "main"), ("codex", "b")]);
+        assert_eq!(bar(&app), ["claude/main", "codex/a", "codex/c", "antigravity/x"]);
+        assert!(!app.account_on_page("codex/a"));
+        assert_eq!(toggle(&mut app, Tool::Claude, "main"), [], "tài khoản cuối cùng còn trên trang thì giữ lại");
+        assert_eq!(toggle(&mut app, Tool::Codex, "c"), saved(&["claude/main", "codex/a", "antigravity/x"]));
+        on_page(&mut app, &more);
+        assert_eq!(bar(&app), ["claude/main", "codex/a", "antigravity/x"]);
+
+        // Hỏi thẳng công cụ thì lựa chọn này không có tác dụng.
+        app.config.quota.source = crate::config::QuotaFrom::Tools;
+        assert!(!app.picks_accounts());
+    }
+
+    #[test]
+    fn accounts_named_in_show_survive_the_first_pick() {
+        let mut app = picking();
+        app.config.quota.show = vec!["codex/a".into(), "codex/gone".into()];
+        assert_eq!(bar(&app), ["codex/a"]);
+        let fx = run(&mut app, Do::Part(intern("quota"), Part::Quota(Tool::Claude, intern("main"))));
+        assert_eq!(fx, saved(&["codex/a", "codex/gone", "claude/main"]));
+    }
+
+    #[test]
+    fn dragging_an_account_moves_it_at_once_and_saves_on_drop() {
+        let mut app = picking();
+        let step = |app: &mut App, id: &str, step| run(app, Do::AccountSort { id: code(id), step, bar: true });
+        step(&mut app, "codex/c", Sorted::Start);
+        assert_eq!(app.account_sorting.as_ref().unwrap().bar, Some(0));
+        assert_eq!(step(&mut app, "codex/c", Sorted::Near(code("claude/main"), true)), [], "chưa thả thì chưa ghi file");
+        assert_eq!(bar(&app), ["claude/main", "codex/c", "codex/a", "codex/b"]);
+        step(&mut app, "codex/c", Sorted::Near(code("claude/main"), false));
+        assert_eq!(bar(&app), ["codex/c", "claude/main", "codex/a", "codex/b"]);
+        // Esc trả về như chưa từng chọn.
+        assert_eq!(step(&mut app, "codex/c", Sorted::Cancel), []);
+        assert!(app.config.quota.accounts.is_empty() && app.account_sorting.is_none());
+
+        // Thả ngoài hàng cũng về chỗ cũ và không bỏ tài khoản.
+        step(&mut app, "codex/c", Sorted::Start);
+        step(&mut app, "codex/c", Sorted::Near(code("claude/main"), false));
+        step(&mut app, "codex/c", Sorted::Away);
+        assert_eq!(step(&mut app, "codex/c", Sorted::Drop), []);
+        assert_eq!(bar(&app), ["claude/main", "codex/a", "codex/b", "codex/c"]);
+        assert!(app.config.quota.accounts.is_empty());
+
+        step(&mut app, "claude/main", Sorted::Start);
+        step(&mut app, "claude/main", Sorted::Near(code("codex/a"), true));
+        let fx = step(&mut app, "claude/main", Sorted::Drop);
+        assert_eq!(fx, saved(&["codex/a", "claude/main", "codex/b", "codex/c"]));
+
+        // Ghi ra file rồi đọc lại vẫn đúng thứ tự.
+        let Effect::EditConfig(edit) = &fx[0] else { unreachable!() };
+        let text = crate::config::edit("[quota]\nsource = \"monitor\"\n", edit).unwrap();
+        let mut again = App::new(crate::config::parse(&text).unwrap(), Saved::default());
+        on_page(&mut again, &PAGE);
+        assert_eq!(bar(&again), ["codex/a", "claude/main", "codex/b", "codex/c"]);
+
+        step(&mut app, "missing", Sorted::Start);
+        assert_eq!(app.account_sorting, None);
     }
 
     #[test]

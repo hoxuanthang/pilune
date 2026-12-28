@@ -3762,11 +3762,29 @@ fn ai(cx: &Cx, s: &Settings) -> Vec<N> {
     out.push(group(t!("Hạn mức AI", "AI usage"), quota));
     let accounts = if monitor { cx.app.bar_parts("quota") } else { vec![] };
     if !accounts.is_empty() {
+        let several = accounts.iter().filter(|p| p.1).count() > 1;
         let rows = accounts.into_iter().map(|(part, on)| {
             let name = super::cards::part_name(cx, part);
-            setting(&name, "", onoff(cx, &name, on, act(Do::Part("quota", part))))
+            let key = part.key();
+            let sub = if cx.app.account_on_page(&key) { "" } else { t!("Trang đang không có, vẫn giữ chỗ", "Not on the page now, keeps its place") };
+            let switch = onoff(cx, &name, on, act(Do::Part("quota", part)));
+            if !on || !several {
+                return setting(&name, sub, switch).key(Key::at("ai-account", &key), Motion::Slide);
+            }
+            let carried = cx.app.account_sorting.as_ref().is_some_and(|x| x.key == key);
+            let grip = icon("f-re-order-dots-vertical", 16.0).color(MUTED);
+            setting(&name, sub, row([grip, switch]).gap(10.0).align(Align::Center))
+                .radius(11.0)
+                .hover(HOVER)
+                .opacity(if carried { 0.3 } else { 1.0 })
+                .key(Key::at("ai-account", &key), Motion::Slide)
+                .sort_in(super::bar::ACCOUNT_SORT_GROUP, settings::code(&key), Some(|id, step| act(Do::AccountSort { id, step, bar: false })))
         });
         out.push(group(t!("Tài khoản hiện trên thanh", "Accounts on the bar"), rows.collect()));
+        out.push(note(t!(
+            "Kéo dòng đang bật để đổi thứ tự, hoặc kéo ngay trên thanh. Thanh hết chỗ thì các tài khoản cuối gộp thành +số. Sau khi bạn tự chọn, tài khoản mới sẽ ẩn cho tới khi được bật. Thẻ hạn mức luôn có đủ mọi tài khoản.",
+            "Drag a row that is on to reorder, or drag on the bar itself. When the bar is full, the last accounts become +number. Once you choose, new accounts stay off until you turn them on. The usage card always lists every account."
+        )).pad(4.0, 0.0, 4.0, 20.0));
     }
     if monitor && pilune_core::monitor::address(&c.quota.address).is_none() {
         out.push(note(t!("Địa chỉ phải nằm trên máy này, ví dụ http://127.0.0.1:18765.", "The address must be on this PC, e.g. http://127.0.0.1:18765.")));

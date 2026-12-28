@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.105 (fork, 2026-12-28)
+
+- With the AI Usage Monitor page as the source, you choose which accounts are on the bar and in what order. Drag an account on the bar, or drag its row in Settings > AI and GitHub, where each account also has a switch. Right-clicking the cluster has the same switches. Clicking an account still opens the card. To drag the whole cluster, hold its edge or a gap between accounts.
+- The choice is saved in the new `accounts` key of `[quota]`, for example `accounts = ["claude/main", "codex/work"]`. Without it, the bar follows `show` exactly as before.
+- Once you choose, new accounts on the page stay off the bar until you turn them on. A chosen account that is missing from the page keeps its place.
+- When the chosen accounts do not fit, the last ones become `+2` or similar, instead of the cluster disappearing.
+- The card still lists every account, and Claude tokens today.
+- 0.1.104 and older refuse a `config.toml` that has `accounts` in `[quota]`. Remove that line before going back.
+
 ## 0.1.104 (fork, 2026-12-28)
 
 - AI usage can come from the AI Usage Monitor page running on this PC. Pick it in Settings > AI and GitHub, or set `source = "monitor"` in `[quota]`. Pilune then asks neither Claude Code, Codex, Antigravity nor T3 Code for limits. The default is still to ask the tools.
