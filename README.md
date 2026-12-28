@@ -85,7 +85,7 @@ Every animation below is Pilune drawing its own interface. Almost everything can
 
 <img src="docs/media/music.webp" width="100%" alt="Music in the main panel, with colors from the cover">
 
-- Cover, title, progress and controls for any app that reports to Windows media controls, including browsers.
+- Cover, title, progress and controls for any app that reports to Windows media controls, including browsers, and for AIMP.
 - Colors taken from the cover, and an animated waveform.
 - Synced lyrics from LRCLIB that light up word by word, on the pill or as a full page. When a song has only line timing, word timing is estimated.
 - Drag to scroll the lyrics, follow again, copy a line or the whole song.

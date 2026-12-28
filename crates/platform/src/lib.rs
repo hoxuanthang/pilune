@@ -1,6 +1,7 @@
 //! Mọi lời gọi Windows của Pilune. Mỗi nguồn dữ liệu là một module có hàm `start`, gửi `Event` qua `Emit`.
 
 pub mod agents;
+mod aimp;
 mod art_worker;
 pub mod artwork;
 pub mod ask;

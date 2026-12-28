@@ -85,7 +85,7 @@ Mọi đoạn động dưới đây là giao diện do chính Pilune vẽ ra. G�
 
 <img src="docs/media/music.webp" width="100%" alt="Nhạc trong bảng chính, màu theo bìa">
 
-- Bìa, tên bài, tiến độ và nút điều khiển cho mọi app báo nhạc với Windows, kể cả trình duyệt.
+- Bìa, tên bài, tiến độ và nút điều khiển cho mọi app báo nhạc với Windows, kể cả trình duyệt, và cho AIMP.
 - Màu lấy theo bìa và sóng nhạc chuyển động.
 - Lời đồng bộ từ LRCLIB, sáng từng chữ, trên pill hoặc cả trang. Bài chỉ có giờ theo dòng thì giờ từng chữ là ước lượng.
 - Kéo để cuộn lời, theo lại bài hát, chép một dòng hoặc cả bài.

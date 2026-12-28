@@ -1,6 +1,7 @@
 //! Đọc phiên nhạc hiện tại của Windows (SMTC) và điều khiển phát, dừng, chuyển bài.
+//! AIMP has no such session, so `aimp` reports it and it competes with the sessions under the same rules.
 
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -17,6 +18,8 @@ use windows::Storage::Streams::{DataReader, IRandomAccessStreamReference};
 use windows::Win32::System::SystemInformation::{GetSystemTimeAsFileTime, GetTickCount64};
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
 
+use crate::aimp;
+
 /// Cửa sổ gộp các sự kiện nhạc tới dồn liên tiếp.
 const COALESCE: Duration = Duration::from_millis(150);
 /// Sai lệch vị trí tối thiểu để phát lại `Event::Media` khi nhạc đang phát.
@@ -26,10 +29,11 @@ const SETTLE_MS: Ms = 1_000;
 /// Nhạc vừa tạm dừng vẫn giữ chỗ chừng này trước khi nhường cho video đang phát.
 const PAUSE_HOLD_MS: Ms = 60_000;
 /// Giới hạn dung lượng ảnh bìa tải vào RAM để tránh app gửi luồng quá lớn.
-const MAX_COVER_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_COVER_BYTES: usize = 8 * 1024 * 1024;
 
 enum Cmd {
     Signal(Signal),
+    Aimp(Option<aimp::Player>),
     PressApp(String, MediaKey),
     Press(MediaKey),
     Seek(Ms),
@@ -241,6 +245,11 @@ fn run(
         decode,
     );
 
+    let tx_aimp = tx.clone();
+    let watch = aimp::Watch::start(aimp::REMOTE, move |player| {
+        let _ = tx_aimp.send(Cmd::Aimp(player));
+    });
+
     loop {
         let msg = match coal.remaining(Instant::now()) {
             Some(wait) => match rx.recv_timeout(wait) {
@@ -265,20 +274,41 @@ fn run(
                         found = Some(session);
                         if playing { break; }
                     }
-                    if let Some(session) = found { press_session(&session, key); }
+                    if let Some(session) = found {
+                        press_session(&session, key);
+                    } else if let Some(player) = state.aimp.player.as_ref().filter(|_| aimp::is_aimp(&id)) {
+                        player.press(key);
+                        watch.refresh();
+                    }
                     continue;
                 }
                 Cmd::Press(k) => {
-                    if bound.is_none() {
-                        sync_session(&sub.manager, &mut bound, &mut meta, &mut state.paused_since, &tx);
+                    if bound.is_none() && !state.aimp.shown {
+                        sync_session(&sub.manager, &mut bound, &mut meta, &mut state, &tx);
                     }
-                    if let Some(b) = &bound {
+                    // Exactly one of the two is shown, so one press never reaches both.
+                    if state.aimp.shown {
+                        if let Some(player) = &state.aimp.player {
+                            player.press(k);
+                            watch.refresh();
+                        }
+                    } else if let Some(b) = &bound {
                         press_session(&b.session, k);
                     }
                     continue;
                 }
+                Cmd::Aimp(player) => {
+                    state.refresh_apps |= state.aimp.update(player);
+                    coal.mark(Instant::now());
+                }
                 Cmd::Seek(at) => {
-                    if let Some(b) = &bound {
+                    if state.aimp.shown {
+                        if let Some(player) = &state.aimp.player {
+                            player.seek(at);
+                            watch.refresh();
+                            state.seeked(at, now_tick_ms());
+                        }
+                    } else if let Some(b) = &bound {
                         let start = b.session.GetTimelineProperties().and_then(|t| t.StartTime()).map_or(0, |t| t.duration);
                         let _ = b.session.TryChangePlaybackPositionAsync(start + at as i64 * 10_000);
                         state.seeked(at, now_tick_ms());
@@ -325,6 +355,75 @@ fn run(
             coal.at(Instant::now() + Duration::from_millis(left + 20));
         }
     }
+}
+
+enum Source {
+    Windows(Session),
+    Aimp,
+}
+
+/// Windows knows which of its own sessions played last, but not whether AIMP started after it.
+#[derive(Default)]
+struct Lead {
+    aimp: bool,
+    windows: Option<(String, bool)>,
+}
+
+impl Lead {
+    /// `now` is the app of the current Windows session and whether it plays.
+    fn windows(&mut self, now: Option<(String, bool)>) {
+        if now != self.windows && now.as_ref().is_some_and(|(_, playing)| *playing) {
+            self.aimp = false;
+        }
+        self.windows = now;
+    }
+}
+
+#[derive(Default)]
+struct Aimp {
+    player: Option<aimp::Player>,
+    /// AIMP is the source on the pill. No Windows session is bound then.
+    shown: bool,
+    /// The cover has not been offered to the pill yet.
+    new_cover: bool,
+    lead: Lead,
+}
+
+impl Aimp {
+    /// Returns whether AIMP opened, closed, or changed between playing, paused and stopped.
+    fn update(&mut self, next: Option<aimp::Player>) -> bool {
+        let old = self.player.as_ref();
+        let state = |p: Option<&aimp::Player>| p.map(|p| p.state);
+        let (before, after) = (state(old), state(next.as_ref()));
+        if before != after && after == Some(aimp::State::Playing) {
+            self.lead.aimp = true;
+        }
+        if let Some(cover) = next.as_ref().and_then(|p| p.cover.as_ref())
+            && !old.and_then(|p| p.cover.as_ref()).is_some_and(|c| Arc::ptr_eq(c, cover))
+        {
+            self.new_cover = true;
+        }
+        self.player = next;
+        before != after
+    }
+
+    /// The player while it has a song. A stopped one leaves the pill like a closed session.
+    fn live(&self) -> Option<&aimp::Player> {
+        self.player.as_ref().filter(|p| p.state != aimp::State::Stopped)
+    }
+
+    fn show(&mut self) {
+        (self.shown, self.new_cover) = (true, true);
+    }
+}
+
+/// Adds AIMP after the Windows sessions. `current` is the place of the current one.
+fn add_aimp(players: &mut Vec<Player>, current: Option<usize>, playing: bool, led: bool, shown: bool) {
+    let first = current.is_none_or(|i| led && (playing || !players[i].playing));
+    if first && let Some(i) = current {
+        players[i].current = false;
+    }
+    players.push(Player { music: true, playing, current: first, bound: shown });
 }
 
 struct PlaybackWatch(Session, i64);
@@ -388,55 +487,84 @@ fn choose(players: &[Player], hold_paused: bool) -> Option<usize> {
 }
 
 /// Phiên nên hiện trên pill. Chỉ hỏi thêm thông tin khi có từ hai phiên trở lên.
-fn pick_session(manager: &SessionManager, bound: Option<&Session>, paused_since: &mut Option<Ms>) -> Option<Session> {
+fn pick_session(manager: &SessionManager, bound: Option<&Session>, state: &mut MediaState) -> Option<Source> {
     let current = manager.GetCurrentSession().ok();
     let status = |s: &Session| s.GetPlaybackInfo().and_then(|p| p.PlaybackStatus());
     let list: Vec<_> = app_sessions(manager).into_iter().filter(|(_, s)| status(s) != Ok(PlaybackStatus::Closed)).collect();
-    if list.len() < 2 {
-        *paused_since = None;
-        return list.into_iter().next().map(|(_, s)| s).or(current);
-    }
+    // Giữa hai bài, app nhạc báo đang đổi chứ chưa phải dừng.
+    let playing = |s: &Session| matches!(status(s), Ok(PlaybackStatus::Playing | PlaybackStatus::Changing));
     // Windows trả phiên hiện tại bằng một đối tượng khác với danh sách, nên so theo app.
     let app = current.as_ref().and_then(|s| s.SourceAppUserModelId().ok()).map(|s| s.to_string_lossy());
+    state.aimp.lead.windows(app.clone().map(|id| {
+        let playing = list.iter().any(|(other, s)| *other == id && playing(s));
+        (id, playing)
+    }));
+    // An AIMP with its own Windows session is already in the list.
+    let aimp = state.aimp.live().filter(|_| !list.iter().any(|(id, _)| aimp::is_aimp(id))).map(aimp::Player::playing);
+    if list.len() + usize::from(aimp.is_some()) < 2 {
+        state.paused_since = None;
+        if aimp.is_some() {
+            return Some(Source::Aimp);
+        }
+        return list.into_iter().next().map(|(_, s)| s).or(current).map(Source::Windows);
+    }
     let mut players: Vec<_> = list.iter().map(|(id, s)| {
         let video = s.GetPlaybackInfo().and_then(|p| p.PlaybackType()).and_then(|t| t.Value()) == Ok(MediaPlaybackType::Video);
         Player {
             music: is_music(id, video, || {
                 s.TryGetMediaPropertiesAsync().and_then(|op| op.join()).and_then(|p| p.AlbumTitle()).is_ok_and(|a| !a.is_empty())
             }),
-            // Giữa hai bài, app nhạc báo đang đổi chứ chưa phải dừng.
-            playing: matches!(status(s), Ok(PlaybackStatus::Playing | PlaybackStatus::Changing)),
+            playing: playing(s),
             current: false,
             bound: bound == Some(s),
         }
     }).collect();
     let same = |i: &usize| app.as_ref() == Some(&list[*i].0);
-    if let Some(i) = (0..list.len()).filter(same).find(|&i| players[i].playing).or_else(|| (0..list.len()).find(same)) {
+    let current_at = (0..list.len()).filter(same).find(|&i| players[i].playing).or_else(|| (0..list.len()).find(same));
+    if let Some(i) = current_at {
         players[i].current = true;
+    }
+    if let Some(playing) = aimp {
+        add_aimp(&mut players, current_at, playing, state.aimp.lead.aimp, state.aimp.shown);
     }
     let now = now_tick_ms();
     let paused = players.iter().any(|p| p.bound && p.music && !p.playing);
-    *paused_since = paused.then(|| paused_since.unwrap_or(now));
-    let hold = paused_since.is_some_and(|since| now < since + PAUSE_HOLD_MS);
-    choose(&players, hold).map(|i| list[i].1.clone()).or(current)
+    state.paused_since = paused.then(|| state.paused_since.unwrap_or(now));
+    let hold = state.paused_since.is_some_and(|since| now < since + PAUSE_HOLD_MS);
+    match choose(&players, hold) {
+        Some(i) => Some(list.get(i).map_or(Source::Aimp, |(_, s)| Source::Windows(s.clone()))),
+        None => current.map(Source::Windows),
+    }
 }
 
 fn sync_session(
     manager: &SessionManager,
     bound: &mut Option<BoundSession>,
     meta: &mut Option<CachedMeta>,
-    paused_since: &mut Option<Ms>,
+    state: &mut MediaState,
     tx: &mpsc::Sender<Cmd>,
 ) -> bool {
     let has_any = manager
         .GetSessions()
         .ok()
         .is_none_or(|list| list.Size().unwrap_or(0) > 0);
-    let next = if has_any {
-        pick_session(manager, bound.as_ref().map(|b| &b.session), paused_since)
+    let next = if has_any || state.aimp.live().is_some() {
+        pick_session(manager, bound.as_ref().map(|b| &b.session), state)
     } else {
+        state.aimp.lead.windows(None);
         None
     };
+    let next = match next {
+        Some(Source::Aimp) => {
+            if state.aimp.shown { return false; }
+            state.aimp.show();
+            (*bound, *meta) = (None, None);
+            return true;
+        }
+        Some(Source::Windows(session)) => Some(session),
+        None => None,
+    };
+    let left_aimp = std::mem::take(&mut state.aimp.shown);
     match (bound.as_ref(), next) {
         (Some(old), Some(new)) if old.session == new => false,
         (_, Some(new)) => {
@@ -449,7 +577,7 @@ fn sync_session(
             *meta = None;
             true
         }
-        (None, None) => false,
+        (None, None) => left_aimp,
     }
 }
 
@@ -467,7 +595,7 @@ fn flush(
     let mut check_session = std::mem::replace(&mut dirty.session, false);
     let mut need_props = std::mem::replace(&mut dirty.props, false);
 
-    if (check_session || state.refresh_apps) && sync_session(manager, bound, meta, &mut state.paused_since, tx) {
+    if (check_session || state.refresh_apps) && sync_session(manager, bound, meta, state, tx) {
         (check_session, need_props) = (true, true);
     }
     if check_session || state.refresh_apps {
@@ -487,6 +615,11 @@ fn flush(
             let Ok(status) = session.GetPlaybackInfo().and_then(|p| p.PlaybackStatus()) else { continue };
             if status != PlaybackStatus::Closed { apps.push((id, status == PlaybackStatus::Playing)); }
         }
+        if let Some(player) = &state.aimp.player
+            && !apps.iter().any(|(id, _)| aimp::is_aimp(id))
+        {
+            apps.push((aimp::APP_ID.into(), player.playing()));
+        }
         apps.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
         apps.dedup_by(|a, b| a.0 == b.0);
         if apps != state.apps {
@@ -497,6 +630,11 @@ fn flush(
 
     let now_tick = now_tick_ms();
     let now_ft = now_filetime();
+
+    if state.aimp.shown {
+        flush_aimp(state, now_tick, now_ft, emit, decode);
+        return;
+    }
 
     let Some(b) = bound.as_ref() else {
         if let Some(out) = state.apply(None, now_tick, now_ft, 65, || None, decode) {
@@ -644,6 +782,31 @@ fn flush(
     }
 }
 
+fn flush_aimp(state: &mut MediaState, now_tick: Ms, now_ft: i64, emit: &Emit, decode: fn(&[u8], u32) -> Option<Pic>) {
+    // Offered once: a damaged cover must not be decoded again on every update.
+    let fresh = std::mem::take(&mut state.aimp.new_cover);
+    let cover = state.aimp.live().and_then(|p| p.cover.clone()).filter(|_| fresh);
+    let raw = state.aimp.live().map(|p| RawMedia {
+        app_id: aimp::APP_ID.into(),
+        title: p.title.clone(),
+        artist: p.artist.clone(),
+        album: p.album.clone(),
+        playing: p.playing(),
+        raw_pos_ms: p.position,
+        last_updated_ft: p.at,
+        length: p.length,
+        can_prev: true,
+        can_next: true,
+        can_seek: p.length > 0,
+        has_cover: cover.is_some(),
+    });
+    let raw = raw.filter(|r| r.playing || !r.title.is_empty() || !r.artist.is_empty());
+    let cover_px = if cover.is_some() { max_cover_px() } else { 65 };
+    if let Some(out) = state.apply(raw, now_tick, now_ft, cover_px, || cover.map(|c| c.to_vec()), decode) {
+        emit(Event::Media(out));
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn handle_dead_session(
     manager: &SessionManager,
@@ -672,6 +835,11 @@ fn handle_dead_session(
             props: true,
         };
         flush(manager, bound, meta, state, &mut dirty, tx, emit, decode);
+        return;
+    }
+    if state.aimp.live().is_some() && !app_sessions(manager).iter().any(|(id, _)| aimp::is_aimp(id)) {
+        state.aimp.show();
+        flush_aimp(state, now_tick, now_ft, emit, decode);
         return;
     }
     if let Some(out) = state.apply(None, now_tick, now_ft, 65, || None, decode) {
@@ -726,7 +894,7 @@ fn now_tick_ms() -> Ms {
     unsafe { GetTickCount64() }
 }
 
-fn now_filetime() -> i64 {
+pub(crate) fn now_filetime() -> i64 {
     // SAFETY: `GetSystemTimeAsFileTime` trả về `FILETIME` theo giá trị.
     let ft = unsafe { GetSystemTimeAsFileTime() };
     ((u64::from(ft.dwHighDateTime) << 32) | u64::from(ft.dwLowDateTime)) as i64
@@ -772,6 +940,7 @@ struct RawMedia {
 
 #[derive(Default)]
 struct MediaState {
+    aimp: Aimp,
     apps: Vec<(String, bool)>,
     refresh_apps: bool,
     other_players: Vec<PlaybackWatch>,
@@ -927,7 +1096,7 @@ mod tests {
     use pilune_core::data::Bitmap;
     use pilune_core::msg::Event;
     use std::cell::Cell;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
 
     thread_local! {
         static DECODE_COUNT: Cell<usize> = const { Cell::new(0) };
@@ -984,6 +1153,48 @@ mod tests {
         assert!(!is_music("MSEdge", false, || false));
         assert!(!is_music("308046B0AF4A39CB", false, || false));
         assert!(is_music("Chrome", false, || true));
+    }
+
+    #[test]
+    fn aimp_competes_like_any_music_app() {
+        let app = |music, playing, bound| Player { music, playing, current: true, bound };
+        // (session, AIMP plays, AIMP started last, AIMP is shown, within the pause hold) -> AIMP wins
+        for (session, playing, led, shown, hold, wins) in [
+            (app(false, true, false), true, false, false, false, true), // a video never beats playing music
+            (app(false, true, false), true, false, true, false, true),
+            (app(true, true, false), true, false, true, false, false), // another music app started later
+            (app(true, true, true), true, true, false, false, true),   // AIMP started later
+            (app(true, true, true), false, true, false, false, false), // playing beats paused
+            (app(true, false, true), true, false, false, true, true),
+            (app(false, true, false), false, false, true, true, true), // just paused: keep the place for a while
+            (app(false, true, false), false, false, true, false, false),
+            (app(false, false, false), false, true, true, false, true), // both paused: the last one to play
+            (app(false, false, false), false, false, false, false, false),
+        ] {
+            let mut players = vec![session];
+            add_aimp(&mut players, Some(0), playing, led, shown);
+            assert_eq!(players.iter().filter(|p| p.current).count(), 1);
+            assert_eq!(choose(&players, hold), Some(usize::from(wins)), "{playing} {led} {shown} {hold}");
+        }
+        let mut alone = vec![];
+        add_aimp(&mut alone, None, false, false, false);
+        assert_eq!(choose(&alone, false), Some(0));
+    }
+
+    #[test]
+    fn the_last_source_to_start_playing_leads() {
+        let mut lead = Lead::default();
+        let spotify = |playing| Some(("Spotify.exe".to_string(), playing));
+        lead.windows(spotify(true));
+        lead.aimp = true;
+        lead.windows(spotify(true));
+        assert!(lead.aimp, "nothing new from Windows");
+        lead.windows(spotify(false));
+        assert!(lead.aimp, "a pause elsewhere");
+        lead.windows(None);
+        assert!(lead.aimp);
+        lead.windows(spotify(true));
+        assert!(!lead.aimp, "Spotify plays again");
     }
 
     #[test]
