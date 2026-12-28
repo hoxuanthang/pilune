@@ -409,7 +409,7 @@ fn a_renamed_account_changes_everywhere_at_once() {
     let name = "Thắng \"chính\" 'nhà'";
     run(&mut app, Do::Typing(name.into()));
     run(&mut app, Do::Blur);
-    assert_eq!(bar(&app), format!("33%Mẫu44%b–").replacen("33%", &format!("{name}33%"), 1));
+    assert_eq!(bar(&app), format!("{name}33%Mẫu44%b–"));
     let cx = Cx::new(&app, 0, &ink);
     assert!(all(&view::card(&cx, &Card::Quota)).contains(&format!("|{name}|")));
     assert!(all(&settings(&app)).contains(&format!("Claude {name}|")));
