@@ -655,12 +655,12 @@ mod tests {
             })
         };
         // Mở Cài đặt -> Pill ("Sắp xếp ô"): bật nguồn tiện ích trong pill và đặt hẹn giờ giây kế cho nhạc.
-        let fx = app.on(100, Msg::Do(0, Action::Settings(Do::Open(Tab::Pill))));
+        let fx = app.on(100, Msg::Do(0, Action::Settings(Do::Tiles(None))));
         assert_eq!(wanted(&fx), Some(true));
         assert_eq!(wakes(&fx), Some(Some(800)), "phải đánh thức đúng mốc giây kế của bài hát");
 
-        // Chuyển sang "Cách hoạt động": dừng đọc nguồn chỉ dùng cho pill giả lập.
-        let fx = app.on(200, Msg::Do(0, Action::Settings(Do::PillMode(true))));
+        // Chuyển sang "Kiểu dáng": dừng đọc nguồn chỉ dùng cho pill giả lập.
+        let fx = app.on(200, Msg::Do(0, Action::Settings(Do::Arrange(false))));
         assert_eq!(wanted(&fx), Some(false));
     }
 }

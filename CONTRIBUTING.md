@@ -26,6 +26,20 @@ Some tests use real windows, audio devices, temporary Registry entries or Creden
 
 Running `pilune.exe` hides the Windows taskbar. `pilune.exe --restore` brings it back.
 
+## Add a language
+
+From the repository root, generate a UTF-8 template in PowerShell.
+
+```powershell
+$env:PILUNE_TEMPLATE = "$PWD\template.tsv"
+cargo test -p pilune-core --test translations
+Remove-Item Env:PILUNE_TEMPLATE
+```
+
+Move the template to `crates/core/languages/<code>.tsv` using a lowercase language code such as `fr` or `pt-br`. Replace the first line with the language's native name. Each remaining line is an English key, one tab and your translation. Leave the second column empty for English fallback. Keep spaces, escapes (`\n`, `\t`, `\\`) and placeholders intact. To reorder `{} {:.1}` use `{1:.1} {0}`. A suffix such as `[verb]` in the key gives context and stays out of the translation.
+
+Run `cargo test -p pilune-core --test translations` again, then submit just the TSV. The next build embeds it and adds its name to Settings.
+
 ## Find your way
 
 [docs/architecture.md](docs/architecture.md) explains the crates, the path of one click and the naming rules.

@@ -1,6 +1,7 @@
 //! Nối mạng Wi-Fi bằng mật khẩu, đọc chi tiết và mật khẩu của mạng đang nối.
 use pilune_core::t;
 use super::radio::{Wlan, known, ssid};
+use crate::status::wlan_ok;
 use pilune_core::{
     data::{Secret, WifiAbout},
     wifi::Tried,
@@ -90,8 +91,7 @@ fn tag<'a>(xml: &'a str, name: &str) -> Option<&'a str> {
 
 /// Lý do nói rằng khoá không khớp. Windows đặt mọi lỗi lúc trao đổi khoá trong một dải riêng.
 fn wrong_key(reason: u32) -> bool {
-    matches!(reason, WLAN_REASON_CODE_MSMSEC_MIN..=WLAN_REASON_CODE_MSMSEC_MAX)
-        || matches!(reason, WLAN_REASON_CODE_KEY_MISMATCH | WLAN_REASON_CODE_SECURITY_FAILURE | WLAN_REASON_CODE_SECURITY_TIMEOUT)
+    matches!(reason, WLAN_REASON_CODE_MSMSEC_PSK_MISMATCH_SUSPECTED | WLAN_REASON_CODE_KEY_MISMATCH)
 }
 
 struct Note {
@@ -102,10 +102,10 @@ struct Note {
 
 unsafe extern "system" fn on_note(data: *mut L2_NOTIFICATION_DATA, tx: *mut c_void) {
     // SAFETY: Windows đưa vùng nhớ còn sống trong lời gọi; `tx` sống tới sau khi gỡ đăng ký, mà gỡ thì chờ lời gọi xong.
-    let (n, tx) = unsafe { (&*data, &*tx.cast::<Sender<Note>>()) };
+    let (n, tx) = unsafe { (&*data, &*tx.cast::<(GUID, Sender<Note>)>()) };
     let code = WLAN_NOTIFICATION_ACM(n.NotificationCode as i32);
     let done = code == wlan_notification_acm_connection_complete;
-    if n.NotificationSource != WLAN_NOTIFICATION_SOURCE_ACM
+    if n.InterfaceGuid != tx.0 || n.NotificationSource != WLAN_NOTIFICATION_SOURCE_ACM
         || !(done || code == wlan_notification_acm_connection_attempt_fail)
         || n.pData.is_null()
         || (n.dwDataSize as usize) < size_of::<WLAN_CONNECTION_NOTIFICATION_DATA>()
@@ -114,64 +114,82 @@ unsafe extern "system" fn on_note(data: *mut L2_NOTIFICATION_DATA, tx: *mut c_vo
     }
     // SAFETY: Hai mã trên luôn kèm kiểu này, kích thước vừa được kiểm tra.
     let c = unsafe { &*n.pData.cast::<WLAN_CONNECTION_NOTIFICATION_DATA>() };
-    let _ = tx.send(Note { done, reason: c.wlanReasonCode, profile: wide(&c.strProfileName) });
+    let _ = tx.1.send(Note { done, reason: c.wlanReasonCode, profile: wide(&c.strProfileName) });
 }
 
 fn wide(s: &[u16]) -> String {
     String::from_utf16_lossy(&s[..s.iter().position(|c| *c == 0).unwrap_or(s.len())])
 }
 
-fn read_profile(client: &Wlan, id: &GUID, name: &str, mut flags: u32) -> Option<String> {
+fn read_profile(client: &Wlan, id: &GUID, name: &str, mut flags: u32) -> Option<(String, u32)> {
     let mut xml = PWSTR::null();
     // SAFETY: Windows cấp chuỗi có NUL ở cuối, chép xong thì trả lại.
     unsafe {
-        if WlanGetProfile(client.0, id, &HSTRING::from(name), None, &mut xml, Some(&mut flags), None) != 0 || xml.is_null() {
+        if !wlan_ok("WlanGetProfile", WlanGetProfile(client.0, id, &HSTRING::from(name), None, &mut xml, Some(&mut flags), None)) || xml.is_null() {
             return None;
         }
         let out = xml.to_string().ok();
         WlanFreeMemory(xml.0.cast());
-        out
+        out.map(|xml| (xml, flags))
     }
 }
 
-fn write_profile(client: &Wlan, id: &GUID, xml: &str) -> bool {
+fn write_profile(client: &Wlan, id: &GUID, xml: &str, existing: Option<u32>) -> std::result::Result<(), Tried> {
     let xml = HSTRING::from(xml);
     // Hồ sơ dùng chung cho cả máy, như khi nối bằng Windows. Máy công ty có thể cấm, khi đó lưu riêng cho người dùng này.
-    [0, WLAN_PROFILE_USER].into_iter().any(|flags| {
-        // SAFETY: Chuỗi có NUL và biến đầu ra còn sống trong lời gọi.
-        let rc = unsafe { WlanSetProfile(client.0, id, flags, &xml, None, true, None, &mut 0) };
-        if rc != ERROR_SUCCESS.0 && rc != ERROR_ACCESS_DENIED.0 {
-            return false;
-        }
-        rc == ERROR_SUCCESS.0
+    save_scope(existing, |scope| {
+        let mut reason = 0;
+        // SAFETY: The XML is NUL-terminated and both the GUID and reason outlive the call.
+        let rc = unsafe { WlanSetProfile(client.0, id, scope, &xml, None, existing.is_some(), None, &mut reason) };
+        wlan_ok("WlanSetProfile", rc);
+        wlan_ok("WlanSetProfile(reason)", reason);
+        rc
     })
+}
+
+fn save_scope(existing: Option<u32>, mut write: impl FnMut(u32) -> u32) -> std::result::Result<(), Tried> {
+    let flags = existing.unwrap_or_default();
+    if flags & WLAN_PROFILE_GROUP_POLICY != 0 { return Err(Tried::Restricted); }
+    let mut rc = write(flags & WLAN_PROFILE_USER);
+    if rc == ERROR_ACCESS_DENIED.0 && existing.is_none() { rc = write(WLAN_PROFILE_USER); }
+    match rc {
+        0 => Ok(()),
+        c if c == ERROR_ACCESS_DENIED.0 => Err(Tried::Restricted),
+        _ => Err(Tried::Failed),
+    }
 }
 
 /// Nối và chờ kết quả, tối đa [`JOIN`]. Có mật khẩu thì ghi hồ sơ mới; nối hỏng thì trả lại hồ sơ cũ hoặc xoá hồ sơ vừa ghi,
 /// để Windows không giữ một mật khẩu sai.
-pub(super) fn join(name: &str, key: Option<&Secret>) -> Tried {
-    let Some(client) = Wlan::open() else { return Tried::Failed };
+pub(super) fn join(name: &str, key: Option<&Secret>, adapter: Option<u128>) -> Tried {
+    let Ok(client) = Wlan::open() else { return Tried::Failed };
     let Some(id) = client.adapter().map(|a| a.InterfaceGuid) else { return Tried::Failed };
+    if Some(id.to_u128()) != adapter { return Tried::Failed; }
     let nets = client.networks(&id);
     let mut same = nets.iter().filter(|n| ssid(&n.dot11Ssid).as_deref() == Some(name));
     let saved = same.clone().find(|n| known(n));
     let Some(net) = saved.or_else(|| same.next()) else { return Tried::Failed };
     let label = saved.map_or_else(|| name.to_string(), |n| wide(&n.strProfileName));
-    let old = saved.and_then(|_| read_profile(&client, &id, &label, 0));
+    let old = if saved.is_some() && key.is_some() {
+        let Some(previous) = read_profile(&client, &id, &label, 0) else { return Tried::Restricted };
+        Some(previous)
+    } else { None };
     let fresh = key.is_some() || saved.is_none();
     if fresh {
         let Some(lock) = lock(net) else { return Tried::Failed };
         let bytes = &net.dot11Ssid.ucSSID[..net.dot11Ssid.uSSIDLength as usize];
-        if !write_profile(&client, &id, &profile(&label, bytes, lock, key.map(|k| k.0.as_str()))) {
-            return Tried::Failed;
+        if super::radio::needs_password(net) != key.is_some() { return Tried::Failed; }
+        let xml = profile(&label, bytes, lock, key.map(|k| k.0.as_str()));
+        if let Err(error) = write_profile(&client, &id, &xml, old.as_ref().map(|(_, flags)| *flags)) {
+            return error;
         }
     }
     let how = connect(&client, &id, &label, net.dot11BssType);
     if how != Tried::Joined && fresh {
         match old {
-            Some(xml) => _ = write_profile(&client, &id, &xml),
+            Some((xml, flags)) => _ = write_profile(&client, &id, &xml, Some(flags)),
             // SAFETY: Tên có NUL còn sống trong lời gọi, hồ sơ này do chính lần nối vừa rồi tạo ra.
-            None => _ = unsafe { WlanDeleteProfile(client.0, &id, &HSTRING::from(&label), None) },
+            None => _ = wlan_ok("WlanDeleteProfile", unsafe { WlanDeleteProfile(client.0, &id, &HSTRING::from(&label), None) }),
         }
     }
     how
@@ -179,13 +197,13 @@ pub(super) fn join(name: &str, key: Option<&Secret>) -> Tried {
 
 fn connect(client: &Wlan, id: &GUID, label: &str, bss: DOT11_BSS_TYPE) -> Tried {
     let (tx, rx) = mpsc::channel::<Note>();
-    let tx = Box::new(tx);
+    let tx = Box::new((*id, tx));
     let listen = |on: bool| {
         let (source, call) = if on { (WLAN_NOTIFICATION_SOURCE_ACM, Some(on_note as _)) } else { (WLAN_NOTIFICATION_SOURCE_NONE, None) };
         // SAFETY: `tx` sống lâu hơn lần đăng ký: luôn gỡ ở cuối hàm, và Windows chờ lời gọi đang chạy xong rồi mới trả về.
         unsafe { WlanRegisterNotification(client.0, source, false, call, Some(ptr::from_ref(&*tx).cast()), None, None) }
     };
-    if listen(true) != 0 {
+    if !wlan_ok("WlanRegisterNotification", listen(true)) {
         return Tried::Failed;
     }
     let wide_label = HSTRING::from(label);
@@ -196,9 +214,9 @@ fn connect(client: &Wlan, id: &GUID, label: &str, bss: DOT11_BSS_TYPE) -> Tried 
         ..Default::default()
     };
     // SAFETY: Tên hồ sơ có NUL còn sống tới khi WlanConnect trả về.
-    let started = unsafe { WlanConnect(client.0, id, &params, None) } == 0;
+    let started = wlan_ok("WlanConnect", unsafe { WlanConnect(client.0, id, &params, None) });
     let how = if started { wait(&rx, label, JOIN, LAST_CHANCE) } else { Tried::Failed };
-    listen(false);
+    wlan_ok("WlanRegisterNotification", listen(false));
     how
 }
 
@@ -212,6 +230,7 @@ fn wait(rx: &mpsc::Receiver<Note>, label: &str, mut left: Duration, last: Durati
         if note.done && note.reason == WLAN_REASON_CODE_SUCCESS {
             return Tried::Joined;
         }
+        wlan_ok("WlanConnect(reason)", note.reason);
         if wrong_key(note.reason) {
             how = Tried::WrongKey;
         }
@@ -228,11 +247,15 @@ fn wait(rx: &mpsc::Receiver<Note>, label: &str, mut left: Duration, last: Durati
 // ---- Mạng đang nối ----
 
 /// Mật khẩu Windows đang lưu cho mạng đang nối. `None` khi Windows không cho đọc hoặc mạng không có mật khẩu.
-pub fn key() -> Option<Secret> {
-    let client = Wlan::open()?;
+pub fn key(adapter: Option<u128>, expected: Option<&str>) -> Option<Secret> {
+    let client = Wlan::open().ok()?;
     let id = client.adapter()?.InterfaceGuid;
-    let name = wide(&client.current(&id)?.strProfileName);
-    let xml = read_profile(&client, &id, &name, WLAN_PROFILE_GET_PLAINTEXT_KEY)?;
+    let link = client.current(&id)?;
+    if Some(id.to_u128()) != adapter || ssid(&link.wlanAssociationAttributes.dot11Ssid).as_deref() != expected {
+        return None;
+    }
+    let name = wide(&link.strProfileName);
+    let (xml, _) = read_profile(&client, &id, &name, WLAN_PROFILE_GET_PLAINTEXT_KEY)?;
     (tag(&xml, "protected")? == "false").then(|| tag(&xml, "keyMaterial").map(|k| Secret(unescape(k))))?
 }
 
@@ -289,11 +312,13 @@ pub(super) fn about(
     out.bssid = bssid;
     if let Some(l) = link {
         let (a, s) = (&l.wlanAssociationAttributes, &l.wlanSecurityAttributes);
-        out.security = security(s.dot11AuthAlgorithm);
+        out.security = if s.dot11AuthAlgorithm == DOT11_AUTH_ALGO_80211_OPEN && s.bSecurityEnabled.as_bool() {
+            "WEP"
+        } else { security(s.dot11AuthAlgorithm) };
         out.standard = standard(a.dot11PhyType);
         (out.rx, out.tx) = (a.ulRxRate / 1_000, a.ulTxRate / 1_000);
         out.quality = a.wlanSignalQuality.min(100) as u8;
-        out.saved = s.bSecurityEnabled.as_bool() && !s.bOneXEnabled.as_bool() && l.strProfileName[0] != 0;
+        out.saved = s.dot11AuthAlgorithm != DOT11_AUTH_ALGO_OWE && s.bSecurityEnabled.as_bool() && !s.bOneXEnabled.as_bool() && l.strProfileName[0] != 0;
         out.dbm = rssi(client, id);
         if kept.is_none() {
             out.mhz = station(client, id, a, s);
@@ -314,7 +339,7 @@ fn station(client: &Wlan, id: &GUID, a: &WLAN_ASSOCIATION_ATTRIBUTES, s: &WLAN_S
     // SAFETY: Windows cấp mảng có đúng dwNumberOfItems mục; tìm xong mới trả lại.
     unsafe {
         let secured = s.bSecurityEnabled.as_bool();
-        if WlanGetNetworkBssList(client.0, id, Some(&a.dot11Ssid), a.dot11BssType, secured, None, &mut list) != 0 || list.is_null() {
+        if !client.check_station(WlanGetNetworkBssList(client.0, id, Some(&a.dot11Ssid), a.dot11BssType, secured, None, &mut list)) || list.is_null() {
             return None;
         }
         let first = ptr::addr_of!((*list).wlanBssEntries).cast::<WLAN_BSS_ENTRY>();
@@ -329,7 +354,7 @@ fn rssi(client: &Wlan, id: &GUID) -> Option<i32> {
     let (mut data, mut len) = (ptr::null_mut(), 0);
     // SAFETY: Mã này trả một số LONG, kiểm tra kích thước trước khi đọc.
     unsafe {
-        if WlanQueryInterface(client.0, id, wlan_intf_opcode_rssi, None, &mut len, &mut data, None) != 0 || data.is_null() {
+        if !wlan_ok("WlanQueryInterface(rssi)", WlanQueryInterface(client.0, id, wlan_intf_opcode_rssi, None, &mut len, &mut data, None)) || data.is_null() {
             return None;
         }
         let value = (len as usize >= size_of::<i32>()).then(|| data.cast::<i32>().read());
@@ -416,6 +441,22 @@ fn addresses(id: &GUID, out: &mut WifiAbout) -> Option<String> {
 mod tests {
     use super::*;
 
+
+    #[test]
+    fn policy_and_profile_scope() {
+        let mut calls = Vec::new();
+        let mut fake = |scope| { calls.push(scope); if scope == 0 { ERROR_ACCESS_DENIED.0 } else { 0 } };
+        assert_eq!(save_scope(Some(WLAN_PROFILE_GROUP_POLICY), &mut fake), Err(Tried::Restricted));
+        assert_eq!(save_scope(Some(0), &mut fake), Err(Tried::Restricted));
+        assert_eq!(save_scope(Some(WLAN_PROFILE_USER), &mut fake), Ok(()));
+        assert_eq!(save_scope(None, fake), Ok(()));
+        assert_eq!(calls, [0, WLAN_PROFILE_USER, 0, WLAN_PROFILE_USER]);
+    }
+
+    #[test]
+    fn wifi_regression_timeout() {
+        assert!(!wrong_key(WLAN_REASON_CODE_SECURITY_TIMEOUT));
+    }
     #[test]
     fn profile_keeps_strange_names_and_passwords() {
         let xml = profile("A&B <5G>", "A&B <5G>".as_bytes(), ("WPA2PSK", "AES"), Some("a<b>&\"c'd"));
@@ -474,7 +515,7 @@ mod tests {
     /// Đọc máy thật, chỉ in có hay không. Không nối, không ngắt, không ghi hồ sơ.
     #[test]
     fn reads_the_connected_network() {
-        let Some((client, id)) = Wlan::open().and_then(|c| c.adapter().map(|a| (c, a.InterfaceGuid))) else {
+        let Some((client, id)) = Wlan::open().ok().and_then(|c| c.adapter().map(|a| (c, a.InterfaceGuid))) else {
             return println!("không có Wi-Fi");
         };
         let Some(link) = client.current(&id) else { return println!("chưa nối mạng nào") };
@@ -503,6 +544,6 @@ mod tests {
         let again = about(&client, &id, Some(&link), &mut kept);
         println!("lần sau mất {:?}", start.elapsed());
         assert_eq!((again.0, &again.1.mac, again.1.mhz, &again.1.dns), (ip, &a.mac, a.mhz, &a.dns));
-        println!("đọc được mật khẩu đã lưu: {}", key().is_some());
+        println!("đọc được mật khẩu đã lưu: {}", key(Some(id.to_u128()), ssid(&link.wlanAssociationAttributes.dot11Ssid).as_deref()).is_some());
     }
 }

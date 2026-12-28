@@ -2719,7 +2719,7 @@ fn build_line(
         }
         None => false,
     };
-    Some(Line { mark, title, sub, value, tone, spark, track, end: Default::default(), action, dim })
+    Some(Line { mark, title, sub, value, tone, spark, badge: None, track, end: Default::default(), action, dim })
 }
 
 fn build_line_from_block(

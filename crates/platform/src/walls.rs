@@ -27,30 +27,30 @@ const WH_LIMIT_PER_MIN: usize = 45;
 /// 24 tranh CC0 chọn sẵn của Cleveland Museum: mã, số hiệu (thư mục ảnh trên máy chủ), tên tiếng Việt, tác giả và năm.
 /// Biết trước hết nên mở thẻ là có tên ngay, chỉ phải tải ảnh nhỏ. 6 bức đầu là ảnh mẫu trong THIRD-PARTY-NOTICES.md.
 const CURATED_ART: [(u32, &str, (&str, &str), &str); 24] = [
-    (93014, "1917.1335", ("Núi Schroon sau cơn bão", "Schroon Mountain after a storm"), "Thomas Cole, 1838"),
-    (125234, "1947.196", ("Thủy triều xuống ở Pourville", "Low tide at Pourville"), "Claude Monet, 1882"),
-    (125249, "1947.209", ("Hàng tiêu huyền lớn", "The great plane trees"), "Vincent van Gogh, 1889"),
-    (136510, "1960.81", ("Hoa súng (Agapanthus)", "Water lilies (Agapanthus)"), "Claude Monet, 1915–26"),
-    (128392, "1951.356", ("Bìa rừng gần L'Hermitage", "Woodland near L'Hermitage"), "Camille Pissarro, 1879"),
-    (172815, "1922.684", ("Núi Starr King, Yosemite", "Mount Starr King, Yosemite"), "Albert Bierstadt, 1866"),
-    (141639, "1965.233", ("Chạng vạng nơi hoang dã", "Wilderness twilight"), "Frederic Edwin Church, 1860"),
-    (122351, "1942.647", ("Vụ cháy Tòa nhà Quốc hội", "The burning of Parliament"), "Joseph Mallord William Turner, 1835"),
-    (106088, "1924.195", ("Sáng sớm sau cơn bão biển", "Morning after a sea storm"), "Winslow Homer, 1900–1903"),
-    (95272, "1916.1044", ("Nhà người làm vườn ở Antibes", "Gardener's house at Antibes"), "Claude Monet, 1888"),
-    (144968, "1970.162", ("Ngôi nhà giữa rừng hoang", "Home in the wilderness"), "Sanford Robinson Gifford, 1866"),
-    (140338, "1964.289", ("Hoàng hôn trên sông Oise", "Sunset on the Oise"), "Charles François Daubigny, 1866"),
-    (143477, "1967.5", ("Ngày tháng Mười trên dãy White", "October in the White Mountains"), "John Frederick Kensett, 1854"),
-    (136911, "1961.39", ("Toàn cảnh Florence", "View of Florence"), "Thomas Cole, 1837"),
-    (171296, "2014.12", ("Thung lũng Kashmir", "Vale of Kashmir"), "Robert S. Duncanson, 1867"),
-    (148215, "1975.20", ("Phong cảnh với xe cỏ khô", "Landscape with hay wagon"), "Worthington Whittredge, 1861"),
-    (134072, "1956.578", ("Ngày thu nắng ấm", "Sunny autumn day"), "George Inness, 1892"),
-    (147464, "1973.2", ("Lâu đài bên sông", "Riverside castle"), "Salomon van Ruysdael, 1644"),
-    (143234, "1967.19", ("Phong cảnh cối xay gió", "Windmill landscape"), "Jacob van Ruisdael, 1646"),
-    (140078, "1963.91", ("La Cervara, vùng đồng quê La Mã", "La Cervara, Roman countryside"), "Jean Baptiste Camille Corot, 1830–31"),
-    (150054, "1980.265", ("Phong cảnh Saint-André gần Marseille", "Saint-André near Marseille"), "Paul Guigou, 1865"),
-    (109240, "1927.389", ("Phong cảnh Arkville", "Arkville landscape"), "Alexander H. Wyant, 1890"),
-    (125093, "1946.73", ("Phong cảnh nước Ý", "Italian landscape"), "Claude Lorrain, 1630"),
-    (699644, "2025.199", ("Con suối trên núi", "Mountain stream"), "Julie H. Beers, 1870"),
+    (93014, "1917.1335", label("Núi Schroon sau cơn bão", "Schroon Mountain after a storm"), "Thomas Cole, 1838"),
+    (125234, "1947.196", label("Thủy triều xuống ở Pourville", "Low tide at Pourville"), "Claude Monet, 1882"),
+    (125249, "1947.209", label("Hàng tiêu huyền lớn", "The great plane trees"), "Vincent van Gogh, 1889"),
+    (136510, "1960.81", label("Hoa súng (Agapanthus)", "Water lilies (Agapanthus)"), "Claude Monet, 1915–26"),
+    (128392, "1951.356", label("Bìa rừng gần L'Hermitage", "Woodland near L'Hermitage"), "Camille Pissarro, 1879"),
+    (172815, "1922.684", label("Núi Starr King, Yosemite", "Mount Starr King, Yosemite"), "Albert Bierstadt, 1866"),
+    (141639, "1965.233", label("Chạng vạng nơi hoang dã", "Wilderness twilight"), "Frederic Edwin Church, 1860"),
+    (122351, "1942.647", label("Vụ cháy Tòa nhà Quốc hội", "The burning of Parliament"), "Joseph Mallord William Turner, 1835"),
+    (106088, "1924.195", label("Sáng sớm sau cơn bão biển", "Morning after a sea storm"), "Winslow Homer, 1900–1903"),
+    (95272, "1916.1044", label("Nhà người làm vườn ở Antibes", "Gardener's house at Antibes"), "Claude Monet, 1888"),
+    (144968, "1970.162", label("Ngôi nhà giữa rừng hoang", "Home in the wilderness"), "Sanford Robinson Gifford, 1866"),
+    (140338, "1964.289", label("Hoàng hôn trên sông Oise", "Sunset on the Oise"), "Charles François Daubigny, 1866"),
+    (143477, "1967.5", label("Ngày tháng Mười trên dãy White", "October in the White Mountains"), "John Frederick Kensett, 1854"),
+    (136911, "1961.39", label("Toàn cảnh Florence", "View of Florence"), "Thomas Cole, 1837"),
+    (171296, "2014.12", label("Thung lũng Kashmir", "Vale of Kashmir"), "Robert S. Duncanson, 1867"),
+    (148215, "1975.20", label("Phong cảnh với xe cỏ khô", "Landscape with hay wagon"), "Worthington Whittredge, 1861"),
+    (134072, "1956.578", label("Ngày thu nắng ấm", "Sunny autumn day"), "George Inness, 1892"),
+    (147464, "1973.2", label("Lâu đài bên sông", "Riverside castle"), "Salomon van Ruysdael, 1644"),
+    (143234, "1967.19", label("Phong cảnh cối xay gió", "Windmill landscape"), "Jacob van Ruisdael, 1646"),
+    (140078, "1963.91", label("La Cervara, vùng đồng quê La Mã", "La Cervara, Roman countryside"), "Jean Baptiste Camille Corot, 1830–31"),
+    (150054, "1980.265", label("Phong cảnh Saint-André gần Marseille", "Saint-André near Marseille"), "Paul Guigou, 1865"),
+    (109240, "1927.389", label("Phong cảnh Arkville", "Arkville landscape"), "Alexander H. Wyant, 1890"),
+    (125093, "1946.73", label("Phong cảnh nước Ý", "Italian landscape"), "Claude Lorrain, 1630"),
+    (699644, "2025.199", label("Con suối trên núi", "Mountain stream"), "Julie H. Beers, 1870"),
 ];
 
 type WallIoFn = Arc<dyn Fn(&Screen, Option<&Path>) -> Option<PathBuf> + Send + Sync>;
@@ -526,10 +526,12 @@ fn cached_file(dir: &Path, stem: &str, url: &str) -> PathBuf {
 fn seed() -> u64 { static N: AtomicU64 = AtomicU64::new(1); UNIX_EPOCH.elapsed().map_or(0, |d| d.as_nanos() as u64).wrapping_add(N.fetch_add(1, Ordering::Relaxed).wrapping_mul(0x9e37_79b9_7f4a_7c15)) }
 fn http_str(v: &Value) -> Option<&str> { let s = v.as_str()?.trim(); (s.starts_with("http://") || s.starts_with("https://")).then_some(s) }
 fn json_u32(v: &Value) -> Option<u32> { v.as_u64().and_then(|n| u32::try_from(n).ok()).or_else(|| v.as_str()?.trim().parse().ok()) }
+const fn label(vi: &'static str, en: &'static str) -> (&'static str, &'static str) { (vi, en) }
+
 fn curated(id: u32) -> Option<Entry> {
     let (_, no, title, by) = CURATED_ART.iter().find(|a| a.0 == id)?;
     let url = |size| format!("https://openaccess-cdn.clevelandart.org/{no}/{no}_{size}.jpg");
-    Some(Entry { id: format!("art-{id}"), title: t!(title.0, title.1).into(), by: (*by).into(), src: Source::Remote { thumb: url("web"), full: url("print") } })
+    Some(Entry { id: format!("art-{id}"), title: pilune_core::lang::label(title.0, title.1).into(), by: (*by).into(), src: Source::Remote { thumb: url("web"), full: url("print") } })
 }
 fn file_stem(p: &Path) -> String { p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default() }
 fn paths_eq(a: &Path, b: &Path) -> bool { a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy()) }

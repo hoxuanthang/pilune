@@ -266,11 +266,13 @@ pub(crate) fn find_with_decimal(query: &str, src: &Source, decimal: char) -> Vec
     let ways = ways(query);
 
     let mut hits: Vec<(f32, &str, Found)> = Vec::new();
+    let translated = crate::lang::active() > 1;
     let mut add = |name: &str, alt: &str, shown, words: &str, extra: f32, found: &dyn Fn() -> Found| {
         let name = bare(name);
+        let local = (translated && !alt.is_empty()).then(|| bare(shown));
         let alt = (!alt.is_empty()).then(|| bare(alt));
         let best = ways.iter().flat_map(|q| {
-            std::iter::once(&name).chain(alt.as_ref()).map(move |n| matches(n, words, q))
+            std::iter::once(&name).chain(alt.as_ref()).chain(local.as_ref()).map(move |n| matches(n, words, q))
         }).fold(0.0, f32::max);
         if best > 0.0 {
             hits.push((best + extra - name.chars().count() as f32 / 50.0, shown, found()));
@@ -306,7 +308,13 @@ pub(crate) fn find_with_decimal(query: &str, src: &Source, decimal: char) -> Vec
         let en = bare(page.en);
         let best_vi = ways.iter().map(|q| matches(&vi, page.keywords, q)).fold(0.0, f32::max);
         let best_en = ways.iter().map(|q| matches(&en, page.keywords, q)).fold(0.0, f32::max);
-        let (best, len) = if best_vi >= best_en {
+        let local = translated.then(|| bare(page.name()));
+        let best_local = local.as_ref().map_or(0.0, |name| {
+            ways.iter().map(|q| matches(name, page.keywords, q)).fold(0.0, f32::max)
+        });
+        let (best, len) = if best_local > best_vi.max(best_en) {
+            (best_local, page.name().chars().count())
+        } else if best_vi >= best_en {
             (best_vi, vi.chars().count())
         } else {
             (best_en, en.chars().count())

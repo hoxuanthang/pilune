@@ -221,7 +221,7 @@ fn keys_admin_settings() {
 #[test]
 fn the_bar_page_shows_what_is_picked_found_and_hidden() {
     use pilune_core::msg::{Msg, Sorted};
-    use pilune_core::settings::{Do, Tab, code};
+    use pilune_core::settings::{Do, code};
     let ink = Ink::new().unwrap();
     let mut app = app(&ink);
     let run = |app: &mut App, what: Do| {
@@ -231,7 +231,7 @@ fn the_bar_page_shows_what_is_picked_found_and_hidden() {
         let f = pilune::frames::settings(&Cx::new(app, 0, &ink), app.settings.as_ref().unwrap());
         look(&format!("settings-bar-{name}"), &ink, &f.content.fill(f.fill))
     };
-    run(&mut app, Do::Open(Tab::Bar));
+    run(&mut app, Do::Widgets);
     run(&mut app, Do::Pick(Some(intern("machine"))));
     shot(&app, "picked");
     run(&mut app, Do::Pick(None));

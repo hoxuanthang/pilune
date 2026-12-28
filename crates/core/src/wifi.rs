@@ -28,6 +28,7 @@ pub enum Do {
 pub enum Tried {
     Joined,
     WrongKey,
+    Restricted,
     Failed,
 }
 
@@ -68,6 +69,7 @@ pub fn band(mhz: u32) -> Option<(&'static str, u32)> {
         2_484 => Some(("2,4 GHz", 14)),
         2_412..=2_472 => Some(("2,4 GHz", (mhz - 2_407) / 5)),
         5_150..=5_895 => Some(("5 GHz", (mhz - 5_000) / 5)),
+        5_935 => Some(("6 GHz", 2)),
         5_955..=7_115 => Some(("6 GHz", (mhz - 5_950) / 5)),
         _ => None,
     }
@@ -157,11 +159,16 @@ impl App {
     pub(crate) fn wifi_event(&mut self, mut wifi: Option<Wifi>) {
         let c = &mut self.control;
         let name = |w: &Option<Wifi>| w.as_ref().and_then(|w| w.name.clone());
-        if name(&wifi) != name(&c.wifi) {
+        let changed = wifi.as_ref().and_then(|w| w.adapter) != c.wifi.as_ref().and_then(|w| w.adapter);
+        if changed || name(&wifi) != name(&c.wifi) || wifi.as_ref().and_then(|w| w.about.as_ref()).is_none_or(|a| !a.saved) {
             c.wifi_ui.key = KeyView::Hidden;
+        }
+        if (changed || wifi.as_ref().is_none_or(|w| w.issue.is_some())) && c.wifi_ui.joining.as_ref().is_none_or(|j| !j.busy) {
+            c.wifi_ui.joining = None;
         }
         // Lượt quét sóng thỉnh thoảng sót một mạng. Đang gõ mật khẩu cho nó thì giữ dòng lại.
         if let (Some(j), Some(new)) = (&c.wifi_ui.joining, &mut wifi)
+            && new.issue.is_none()
             && new.name.as_ref() != Some(&j.name)
             && !new.others.iter().any(|n| n.name == j.name)
             && let Some(old) = c.wifi.iter().flat_map(|w| &w.others).find(|n| n.name == j.name)
@@ -179,7 +186,8 @@ impl App {
         match how {
             Tried::Joined => {}
             Tried::WrongKey => (j.ask, j.error) = (true, Some(crate::t!("Sai mật khẩu, gõ lại", "Wrong password, try again"))),
-            Tried::Failed => j.error = Some(crate::t!("Chưa nối được. Đến gần hơn rồi thử lại", "Move closer and try again")),
+            Tried::Restricted => j.error = Some(crate::t!("Windows không cho sửa hồ sơ mạng", "Windows blocked profile changes")),
+            Tried::Failed => j.error = Some(crate::t!("Chưa nối được. Xem lại mật khẩu hoặc sóng", "Could not connect. Check password or signal")),
         }
         if how == Tried::Joined || !seen {
             ui.joining = None;
@@ -249,6 +257,21 @@ mod tests {
         app.control.wifi_ui.joining.as_ref().unwrap()
     }
 
+
+    #[test]
+    fn wifi_regression_revoke() {
+        let mut app = app();
+        app.control.wifi_ui.key = KeyView::Shown(Secret::default());
+        let mut wifi = app.control.wifi.clone().unwrap();
+        wifi.about = None;
+        app.wifi_event(Some(wifi));
+        assert!(matches!(app.control.wifi_ui.key, KeyView::Hidden));
+    }
+
+    #[test]
+    fn wifi_regression_channel() {
+        assert_eq!(band(5935), Some(("6 GHz", 2)));
+    }
     #[test]
     fn a_new_locked_network_asks_for_its_password() {
         let mut app = app();

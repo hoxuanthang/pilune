@@ -1467,7 +1467,7 @@ pub fn menu(cx: &Cx, m: &Menu) -> Node<Action> {
                     go(t!("Terminal (quyền quản trị)", "Terminal (admin)"), Some("f-shield-checkmark"), Sys::TerminalAdmin),
                     rule(),
                     go("File Explorer", Some("f-folder"), Sys::Explorer),
-                    go(t!("Cài đặt", "Settings"), Some("f-settings"), Sys::Settings),
+                    item(t!("Cài đặt Pilune", "Pilune settings"), Some("f-settings"), Action::Settings(settings::Do::Open(settings::Tab::Hello))),
                     go(t!("Trình quản lý tác vụ", "Task manager"), Some("f-pulse"), Sys::TaskManager),
                     go(t!("Quản lý ổ đĩa", "Disk management"), Some("f-hard-drive"), Sys::Disks),
                     go(t!("Quản lý thiết bị", "Device manager"), Some("f-developer-board"), Sys::Devices),
@@ -1478,7 +1478,7 @@ pub fn menu(cx: &Cx, m: &Menu) -> Node<Action> {
         Menu::StatusIcon(id) => (
             vec![
                 item(t!("Ẩn khỏi thanh", "Hide from bar"), Some("f-dismiss"), Action::Settings(settings::Do::StatusIcon(id))),
-                item(t!("Cài đặt thanh", "Bar settings"), Some("f-settings"), Action::Settings(settings::Do::Open(settings::Tab::Look))),
+                item(t!("Cài đặt thanh", "Bar settings"), Some("f-settings"), Action::Settings(settings::Do::Open(settings::Tab::Bar))),
             ],
             None,
         ),
@@ -1527,14 +1527,15 @@ pub fn menu(cx: &Cx, m: &Menu) -> Node<Action> {
             if cx.app.widgets.plugins.iter().any(|p| p.id == *id) {
                 kids.push(item(t!("Cài đặt plugin này", "Plugin settings"), Some("f-settings"), set(settings::Do::Plugin(Some(id)))));
             }
-            kids.push(item(t!("Thêm tiện ích", "Add widget"), Some("f-add"), set(settings::Do::Open(settings::Tab::Bar))));
+            kids.push(item(t!("Thêm tiện ích", "Add widget"), Some("f-add"), set(settings::Do::Widgets)));
             (kids, None)
         }
         Menu::Pill => {
             let auto = cx.app.autostart;
             (
                 vec![
-                    item(t!("Cài đặt Pilune", "Pilune settings"), Some("f-settings"), Action::Settings(settings::Do::Open(settings::Tab::Bar))),
+                    item(t!("Chỉnh Pill và Notch", "Edit pill and notch"), Some("f-options"), Action::Settings(settings::Do::Open(settings::Tab::Pill))),
+                    item(t!("Cài đặt Pilune", "Pilune settings"), Some("f-settings"), Action::Settings(settings::Do::Open(settings::Tab::Hello))),
                     item(
                         if cx.app.taskbar_shown { t!("Ẩn taskbar Windows", "Hide Windows taskbar") } else { t!("Hiện taskbar Windows", "Show Windows taskbar") },
                         Some("f-desktop"),

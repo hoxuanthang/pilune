@@ -104,6 +104,14 @@ struct Inner {
     dirty: bool,
 }
 
+impl Inner {
+    fn refresh_on_open(&self, now: Unix) -> bool {
+        !self.cfg.place.trim().is_empty()
+            && (self.retry.fails == 0 || self.retry.due(now))
+            && self.cached.as_ref().is_none_or(|c| now.saturating_sub(c.read_at) >= OPEN_STALE_SECS)
+    }
+}
+
 struct Shared {
     inner: Mutex<Inner>,
     busy: Arc<AtomicBool>,
@@ -169,14 +177,7 @@ impl Source for Weather {
         if !on || self.shared.dead.load(Ordering::Acquire) {
             return;
         }
-        let stale = {
-            let st = self.shared.inner.lock().unwrap();
-            !st.cfg.place.trim().is_empty()
-                && st
-                    .cached
-                    .as_ref()
-                    .is_none_or(|c| unix_now().saturating_sub(c.read_at) >= OPEN_STALE_SECS)
-        };
+        let stale = self.shared.inner.lock().unwrap().refresh_on_open(unix_now());
         if stale {
             fetch_aside(&self.shared);
         }
@@ -296,6 +297,19 @@ fn fetch_weather(cfg: &WeatherConfig, prev: Option<WeatherReport>) -> (Option<We
     let fc_res = get_ok(&forecast_url, FORECAST_LIMIT, TIMEOUT).and_then(|b| parse_forecast(&b));
     let air_res = get_ok(&air_url, AIR_LIMIT, TIMEOUT).and_then(|b| parse_air(&b));
 
+    combine_weather(cfg, prev, fc_res, air_res)
+}
+
+/// Số đo không khí cũ còn được giữ bao lâu khi chỉ nguồn này lỗi.
+const AIR_KEEP: Unix = 3 * 3600;
+
+fn combine_weather(
+    cfg: &WeatherConfig,
+    prev: Option<WeatherReport>,
+    fc_res: Result<(i32, Forecast), String>,
+    air_res: Result<AirQuality, String>,
+) -> (Option<WeatherReport>, Option<String>, bool) {
+    let (lat, lon) = (cfg.latitude, cfg.longitude);
     let now = unix_now();
     match (fc_res, air_res) {
         (Ok((offset, fc)), Ok(air)) => (
@@ -319,24 +333,23 @@ fn fetch_weather(cfg: &WeatherConfig, prev: Option<WeatherReport>) -> (Option<We
                 read_at: now,
                 stale: false,
                 forecast: Some(fc),
-                air: prev.and_then(|p| p.air),
+                // Số cũ chỉ còn dùng được trong vài giờ, không đóng dấu mới cho nó mãi.
+                air: prev.and_then(|p| p.air).filter(|a| a.hourly.first().is_some_and(|h| now - h.0 < AIR_KEEP)),
             }),
             None,
             true,
         ),
-        (Err(_), Ok(air)) => (
-            Some(WeatherReport {
-                lat,
-                lon,
-                utc_offset: prev.as_ref().map_or(0, |p| p.utc_offset),
-                read_at: now,
-                stale: false,
-                forecast: prev.and_then(|p| p.forecast),
-                air: Some(air),
-            }),
-            None,
-            true,
-        ),
+        (Err(_), Ok(air)) => match prev {
+            // Dự báo vẫn là bản cũ nên giữ giờ đọc cũ và thử lại sớm.
+            Some(old) if old.forecast.is_some() => {
+                (Some(WeatherReport { air: Some(air), stale: true, ..old }), None, false)
+            }
+            _ => (
+                Some(WeatherReport { lat, lon, utc_offset: 0, read_at: now, stale: false, forecast: None, air: Some(air) }),
+                None,
+                false,
+            ),
+        },
         (Err(e), Err(_)) => match prev {
             Some(mut old) => {
                 old.stale = true;
@@ -573,8 +586,8 @@ pub fn parse_air(bytes: &[u8]) -> Result<AirQuality, String> {
     let us_aqi = cur
         .us_aqi
         .map(|v| v.round().clamp(0.0, 500.0) as u16)
-        .or_else(|| hourly.first().map(|h| h.1))
-        .unwrap_or(0);
+        .or_else(|| hourly.first().filter(|h| h.0 <= cur.time).map(|h| h.1))
+        .ok_or_else(|| t!("chưa có số đo không khí", "No air quality reading").to_string())?;
     Ok(AirQuality {
         us_aqi,
         pm2_5: cur.pm2_5.unwrap_or(0.0),
@@ -617,6 +630,33 @@ pub fn parse_geocoding(bytes: &[u8]) -> Result<Vec<CityHit>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn other_pc_partial_refresh_cannot_retimestamp_old_measurements() {
+        let old = WeatherReport {
+            read_at: 1,
+            air: Some(AirQuality::default()),
+            forecast: Some(Forecast::default()),
+            ..Default::default()
+        };
+        let cfg = WeatherConfig::default();
+        let (rep, _, _) = combine_weather(&cfg, Some(old.clone()), Ok((0, Forecast::default())), Err("offline".into()));
+        assert!(rep.unwrap().air.is_none());
+        let (rep, _, ok) = combine_weather(&cfg, Some(old), Err("offline".into()), Ok(AirQuality::default()));
+        let rep = rep.unwrap();
+        assert!(rep.forecast.is_some() && rep.air.is_some() && rep.stale && !ok);
+        assert_eq!(rep.read_at, 1);
+    }
+
+    #[test]
+    fn other_pc_no_aqi_is_not_good_air() {
+        assert!(parse_air(br#"{"current":{"time":100,"us_aqi":null}}"#).is_err());
+    }
+
+    #[test]
+    fn other_pc_future_aqi_is_not_a_current_reading() {
+        assert!(parse_air(br#"{"current":{"time":3600},"hourly":{"time":[3600,7200],"us_aqi":[null,12]}}"#).is_err());
+    }
 
     #[test]
     fn encodes_vietnamese_city_names_for_query() {
@@ -708,6 +748,23 @@ mod tests {
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].name, "Hà Nội");
         assert_eq!(hits[1].region, "");
+    }
+
+    #[test]
+    fn reopening_offline_respects_retry_delay() {
+        let mut st = Inner {
+            cfg: WeatherConfig { place: "Hanoi".into(), latitude: 21.0, longitude: 105.8 },
+            cached: None,
+            retry: Retry::new(INTERVAL_SECS, 0),
+            dirty: false,
+        };
+        assert!(st.refresh_on_open(1000));
+        st.retry.fail(1000);
+        assert_eq!((1001..1060).filter(|&t| st.refresh_on_open(t)).count(), 0);
+        assert!(st.refresh_on_open(1060));
+        st.retry.fail(1060);
+        assert!(!st.refresh_on_open(1179));
+        assert!(st.refresh_on_open(1180));
     }
 
     #[test]

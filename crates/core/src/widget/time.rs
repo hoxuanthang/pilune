@@ -168,7 +168,11 @@ pub mod zones {
         let mut hits: Vec<(f32, &City)> = left
             .filter_map(|(index, c)| {
                 let name = bare(c.name);
-                let words = format!("{} {} {}", bare(CITIES.vi[index].place), bare(CITIES.en[index].place), c.near);
+                let mut words = format!("{} {} {}", bare(CITIES.vi[index].place), bare(CITIES.en[index].place), c.near);
+                if crate::lang::active() > 1 {
+                    words.push(' ');
+                    words.push_str(&bare(c.place));
+                }
                 let best = ways.iter().map(|q| matches(&name, &words, q)).fold(0.0, f32::max);
                 (best > 0.0).then_some((best, c))
             })

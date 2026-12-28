@@ -1,13 +1,41 @@
 # Changelog
 
-## Unreleased
+## 0.1.102 (fork, 2026-12-28)
 
-## 0.1.100 (fork, unreleased)
+Includes everything in 0.1.1 and 0.1.2 of the original Pilune, listed below. Updates still come only from hoxuanthang/pilune.
+
+## 0.1.100 (fork, 2026-12-28)
 
 Modified version of Pilune 0.1.0, maintained at hoxuanthang/pilune since 2026-12-28. A last number of 100 or more marks a fork build.
 
 - Updates come only from the releases of hoxuanthang/pilune. An installer already downloaded by the original Pilune is ignored.
 - GitHub Actions builds `Pilune-Setup.exe` and its SHA-256 for every pull request.
+
+## 0.1.2 (2026-12-28)
+
+- The bar starts simple: Start, your apps and the status icons. Projects, PC usage, AI usage, GitHub and the wallpaper button are still in Settings > Bar > Widgets. If you never changed the old layout, you get the simple one too.
+- The main panel starts with everyday tiles only. The coding ones are in Settings > Pill and notch.
+- Clicking the input language on the bar switches it in every app, including Japanese and other input methods, and the label no longer lags one language behind.
+- Moving the bar to the bottom gives the space at the top back even when something else still sits at the bottom, and space left behind by a bar that is gone is cleaned up.
+- Settings opens on an Overview page: click a part of the miniature screen, or pick what you want to change, to go straight to its settings.
+- Everything about the bar is on one page, split into Style and Widgets. Theme and text keeps only colors, text size, language and motion.
+- Every settings page says in one line what it covers.
+
+## 0.1.1 (2026-12-28)
+
+- Settings has a Pill and notch page with the shape, position and hiding options first. Open it from the side list, by right-clicking the pill, by clicking the pill in the bar layout, or by searching for "notch".
+- Bar position and language are no longer hidden under Advanced.
+- Start shows the login name for accounts without a display name, and right-clicking the Windows button opens Pilune settings.
+- The bar survives a moment without any display, such as locking a remote session.
+- Startup apps on blocked or unreachable paths are no longer called missing, and missing air quality is no longer shown as good.
+- Wi-Fi now explains blocked location access and links to Windows settings.
+- Settings > About can copy system details and recent error codes for a bug report without sending anything.
+- Game controllers show their battery: Xbox (four levels, or a percentage over Bluetooth), DualSense, DualShock 4, Switch Pro and Joy-Con.
+- Device batteries can read standard HID reports and more Logitech peripherals, distinguish full from charging, and copy HID details for troubleshooting.
+- The space of a bar or pill moved to the other edge is released again.
+- The Sleep button works on PCs with Modern Standby, and the power buttons stay in place while asking to confirm.
+- A bolt marks mice, keyboards and headphones that are charging.
+- Vietnamese typing apps keep their own tray icon, and a newly installed one appears on the bar by itself.
 
 ## 0.1.0 (2026-12-28)
 

@@ -65,7 +65,11 @@ pub fn list(wanted: impl Fn(u16, u16) -> bool) -> Vec<(String, u16, u16)> {
     }
     strings(&buf)
         .into_iter()
-        .filter_map(|path| ids(&path).map(|(vid, pid)| (path, vid, pid)))
+        .map(|path| {
+            // Collections without IDs can still advertise standard battery fields.
+            let (vid, pid) = ids(&path).unwrap_or_default();
+            (path, vid, pid)
+        })
         .filter(|(_, vid, pid)| wanted(*vid, *pid))
         .collect()
 }
@@ -82,7 +86,9 @@ fn ids(path: &str) -> Option<(u16, u16)> {
         let at = path.find(tag)? + tag.len();
         u16::from_str_radix(path.get(at..at + 4)?, 16).ok()
     };
-    Some((hex("vid_")?, hex("pid_")?))
+    // Bluetooth HID paths encode the vendor ID source before the four VID digits.
+    let vid = hex("vid&0002").or_else(|| hex("vid_"))?;
+    Some((vid, hex("pid_").or_else(|| hex("pid&"))?))
 }
 
 fn open(path: &str, access: u32) -> Result<Owned> {
@@ -91,27 +97,78 @@ fn open(path: &str, access: u32) -> Result<Owned> {
     unsafe { CreateFileW(&HSTRING::from(path), access, share, None, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, None) }.map(Owned)
 }
 
-/// Đọc hình dạng khung mà không cần quyền đọc hay ghi, nên không chạm tới phím hay chuột.
-pub fn shape(path: &str) -> Option<Shape> {
-    let file = open(path, 0).ok()?;
-    let mut data = PHIDP_PREPARSED_DATA::default();
-    // SAFETY: `file` đang mở; Windows cấp `data`, trả lại ngay bên dưới.
-    if unsafe { HidD_GetPreparsedData(file.0, &mut data) } == 0 {
-        return None;
+struct Descriptor {
+    file: Owned,
+    data: PHIDP_PREPARSED_DATA,
+    caps: HIDP_CAPS,
+}
+
+impl Drop for Descriptor {
+    fn drop(&mut self) {
+        // SAFETY: The descriptor owns this allocation until the file closes.
+        unsafe { let _ = HidD_FreePreparsedData(self.data); }
     }
-    let mut caps = HIDP_CAPS::default();
-    // SAFETY: `data` vừa được cấp và chỉ trả lại một lần.
-    let ok = unsafe {
-        let status = HidP_GetCaps(data, &mut caps);
-        let _ = HidD_FreePreparsedData(data);
-        status == HIDP_STATUS_SUCCESS
-    };
-    ok.then_some(Shape {
+}
+
+impl Descriptor {
+    fn open(path: &str) -> Option<Self> {
+        let file = open(path, 0).ok()?;
+        let mut data = PHIDP_PREPARSED_DATA::default();
+        // SAFETY: The handle stays alive through Drop, including on a failed caps query.
+        if unsafe { HidD_GetPreparsedData(file.0, &mut data) } == 0 { return None; }
+        let mut desc = Self { file, data, caps: HIDP_CAPS::default() };
+        // SAFETY: Windows initialized data and caps has the expected size.
+        (unsafe { HidP_GetCaps(data, &mut desc.caps) } == HIDP_STATUS_SUCCESS).then_some(desc)
+    }
+
+    fn attributes(&self) -> Option<(u16, u16)> {
+        use windows::Win32::Devices::HumanInterfaceDevice::{HIDD_ATTRIBUTES, HidD_GetAttributes};
+        let mut attrs = HIDD_ATTRIBUTES { Size: size_of::<HIDD_ATTRIBUTES>() as u32, ..Default::default() };
+        // SAFETY: The open collection and sized output buffer remain valid for this call.
+        (unsafe { HidD_GetAttributes(self.file.0, &mut attrs) } != 0).then_some((attrs.VendorID, attrs.ProductID))
+    }
+
+    fn product(&self) -> String {
+        use windows::Win32::Devices::HumanInterfaceDevice::HidD_GetProductString;
+        let mut buf = [0u16; 128];
+        // SAFETY: The buffer size is in bytes. Never query the serial number.
+        if unsafe { HidD_GetProductString(self.file.0, buf.as_mut_ptr().cast(), size_of_val(&buf) as u32) } == 0 {
+            return String::new();
+        }
+        clean_product(&String::from_utf16_lossy(&buf[..buf.iter().position(|c| *c == 0).unwrap_or(buf.len())]))
+    }
+}
+
+fn clean_product(name: &str) -> String {
+    if name.contains(['/', '\\', ':']) || name.chars().any(char::is_control) {
+        return String::new();
+    }
+    name.trim().to_owned()
+}
+
+pub fn diagnostics() -> String {
+    list(|_, _| true).into_iter().filter_map(|(path, vid, pid)| {
+        let d = Descriptor::open(&path)?;
+        let (vid, pid) = d.attributes().unwrap_or((vid, pid));
+        let c = &d.caps;
+        Some(format!("VID={vid:04X} PID={pid:04X} product={:?} page={:04X} usage={:04X} input={} output={} feature={}",
+            d.product(), c.UsagePage, c.Usage, c.InputReportByteLength, c.OutputReportByteLength, c.FeatureReportByteLength))
+    }).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>().join("\r\n")
+}
+
+mod battery;
+pub use battery::read_battery;
+
+pub fn inspect(path: &str) -> Option<(Shape, Option<(DeviceKind, String)>)> {
+    let descriptor = Descriptor::open(path)?;
+    let caps = descriptor.caps;
+    let shape = Shape {
         page: caps.UsagePage,
         usage: caps.Usage,
         input: caps.InputReportByteLength,
         output: caps.OutputReportByteLength,
-    })
+    };
+    Some((shape, descriptor.battery_identity()))
 }
 
 /// Một nhóm khung đang mở để hỏi đáp.
@@ -287,8 +344,41 @@ mod tests {
     }
 
     #[test]
+    fn diagnostics_reject_paths_and_extra_lines() {
+        assert_eq!(clean_product(" MX Keys "), "MX Keys");
+        for bad in [r"USB\VID_046D\secret", "mouse\nserial", "/private"] {
+            assert!(clean_product(bad).is_empty());
+        }
+    }
+
+    #[test]
+    #[ignore = "local descriptor scan benchmark"]
+    fn descriptor_scan_cost() {
+        use windows::Win32::System::{Threading::GetCurrentThread, WindowsProgramming::QueryThreadCycleTime};
+        let cycles = || {
+            let mut n = 0;
+            // SAFETY: The pseudo-handle is valid for this thread.
+            unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut n).unwrap() };
+            n
+        };
+        for all in [false, true] {
+            let mut samples = vec![];
+            for _ in 0..21 {
+                let start = cycles();
+                for (path, _, _) in list(|vid, pid| all || matches!((vid, pid), (0x373B | 0x3554 | 0x3710, _) | (0x0C45, 0xFEFE | 0xFDFD) | (0x05AC, 0x024F) | (0x046D, 0xC500..=0xC5FF))) {
+                    if let Some(d) = Descriptor::open(&path) && all { std::hint::black_box(d.has_level()); }
+                }
+                samples.push(cycles() - start);
+            }
+            samples.sort_unstable();
+            println!("scan all={all} cycles median={} p90={}", samples[10], samples[18]);
+        }
+    }
+
+    #[test]
     fn ids_come_from_the_path() {
         assert_eq!(ids(r"\\?\hid#vid_373b&pid_11fe&mi_01&col05#8&8e7bc29&0&0004#{4d1e55b2}"), Some((0x373B, 0x11FE)));
+        assert_eq!(ids("hid#vid&0002046d&pid&b023"), Some((0x046D, 0xB023)));
         assert_eq!(ids(r"USB\VID_0C45&PID_8006\5&1"), Some((0x0C45, 0x8006)));
         assert_eq!(ids(r"\\?\hid#{00001812-0000-1000-8000-00805f9b34fb}&dev_1"), None);
         assert_eq!(ids(r"\\?\hid#vid_37"), None);

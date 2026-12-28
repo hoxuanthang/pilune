@@ -5,9 +5,9 @@ use pilune_core::{
     bluetooth::{Failure, Pending, Prompt, Step},
     data::{BtDevice, DeviceKind, Secret},
     lang,
-    msg::{Action, ControlPage},
+    msg::{Action, Card, ControlPage},
     sample, t,
-    widget::machine::DeviceBattery,
+    widget::machine::{BatteryLevel, DeviceBattery},
 };
 use pilune_ui::{
     Ink, Laid, layout,
@@ -63,6 +63,7 @@ fn batteries_and_bluetooth_in_both_languages() {
                 name: keyboard.into(),
                 kind: DeviceKind::Keyboard,
                 percent: Some(67),
+                level: None,
                 charging: true,
             },
             DeviceBattery {
@@ -70,6 +71,7 @@ fn batteries_and_bluetooth_in_both_languages() {
                 name: t!("Tay cầm", "Controller").into(),
                 kind: DeviceKind::Gamepad,
                 percent: None,
+                level: None,
                 charging: false,
             },
         ]);
@@ -117,5 +119,84 @@ fn batteries_and_bluetooth_in_both_languages() {
         app.control.bt.pending = None;
         app.control.bt.error = Some(Failure::Rejected);
         draw(&app, ControlPage::Bluetooth, "error");
+
+        // Gamepads with discrete levels, percentages, and charging indicators in the battery card and Control Center.
+        let mut pad_app = sample::control(&pic, ControlPage::Main);
+        pad_app.battery = None;
+        pad_app.widgets.machine.receiver_batteries = Some(vec![]);
+        pad_app.widgets.machine.bt_batteries = Some(vec![
+            DeviceBattery {
+                id: "pad:xbox".into(),
+                name: "Xbox Wireless Controller".into(),
+                kind: DeviceKind::Gamepad,
+                percent: None,
+                level: Some(BatteryLevel::Low),
+                charging: false,
+            },
+            DeviceBattery {
+                id: "pad:switch".into(),
+                name: "Switch Pro Controller".into(),
+                kind: DeviceKind::Gamepad,
+                percent: None,
+                level: Some(BatteryLevel::Medium),
+                charging: true,
+            },
+            DeviceBattery {
+                id: "pad:ds".into(),
+                name: "DualSense".into(),
+                kind: DeviceKind::Gamepad,
+                percent: Some(45),
+                level: None,
+                charging: true,
+            },
+            DeviceBattery {
+                id: "pad:edge".into(),
+                name: "DualSense Edge".into(),
+                kind: DeviceKind::Gamepad,
+                percent: Some(85),
+                level: None,
+                charging: false,
+            },
+        ]);
+
+        let card_node = view::card(&Cx::new(&pad_app, 0, &ink), &Card::Widget("device_batteries"));
+        let card_laid = layout(&ink, &card_node, 440.0, f32::INFINITY);
+        let mut card_words = vec![];
+        check(&card_node, &card_laid, &mut card_words);
+        assert!(pilune_ui::covered(&card_node, &card_laid).is_empty(), "gamepad-card");
+        let card_bmp = paint(&ink, &card_node, &card_laid, 1.5);
+        if let Some(dir) = std::env::var_os("PILUNE_PIN_PNG") {
+            let tag = if en { "en" } else { "vi" };
+            std::fs::create_dir_all(&dir).unwrap();
+            save_png(&card_bmp, &std::path::Path::new(&dir).join(format!("{tag}-gamepad-card.png"))).unwrap();
+        }
+        for want in [
+            "Xbox Wireless Controller",
+            t!("Thấp", "Low"),
+            "Switch Pro Controller",
+            t!("Vừa", "Medium"),
+            "DualSense",
+            "45%",
+            "DualSense Edge",
+            "85%",
+        ] {
+            assert!(card_words.contains(&want.to_owned()), "missing {want} in {card_words:?}");
+        }
+        assert!(!card_words.contains(&t!("không báo pin", "no reading").to_owned()));
+
+        let cc_main = draw(&pad_app, ControlPage::Main, "gamepad-control-main");
+        for want in [t!("Pin thiết bị", "Devices"), t!("Thấp", "Low"), "45%", "+1"] {
+            assert!(cc_main.contains(&want.to_owned()), "missing {want} in {cc_main:?}");
+        }
+
+        let cc_list = draw(&pad_app, ControlPage::Batteries, "gamepad-control-batteries");
+        for want in [
+            t!("Thấp", "Low"),
+            t!("Đang sạc · Vừa", "Charging · Medium"),
+            t!("Đang sạc · 45%", "Charging · 45%"),
+            "85%",
+        ] {
+            assert!(cc_list.contains(&want.to_owned()), "missing {want} in {cc_list:?}");
+        }
     }
 }

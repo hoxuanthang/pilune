@@ -264,8 +264,7 @@ impl Files {
         let path = roaming.join("config.toml");
         let _ = fs::create_dir_all(&roaming);
         let config_created = if let Ok(mut file) = File::create_new(&path) {
-            let _ = file.write_all(config::DEFAULT.as_bytes());
-            true
+            file.write_all(config::DEFAULT.as_bytes()).is_ok()
         } else {
             false
         };
@@ -277,7 +276,7 @@ impl Files {
             emit,
         });
         let state = data.local.join("state.json");
-        let loaded = read_state(&state);
+        let loaded = read_state(&state, &*data.emit);
         let state_writable = loaded.is_ok();
         let saved = loaded.unwrap_or_default();
         let (tx, rx) = mpsc::channel();
@@ -634,14 +633,27 @@ impl Shared {
         let text = match fs::read_to_string(&self.path) {
             Ok(text) => text,
             Err(e) => {
-                if e.kind() != io::ErrorKind::NotFound {
+                drop(current);
+                if !notify || e.kind() != io::ErrorKind::NotFound {
                     self.log("config", &e.to_string());
+                }
+                if !notify {
+                    let event = if e.kind() == io::ErrorKind::InvalidData {
+                        Event::ConfigError(t!("cần mã hoá UTF-8", "UTF-8 required").into())
+                    } else {
+                        Event::Say(tf!("Không đọc được cấu hình: {e}", "Could not read settings: {e}"))
+                    };
+                    (self.emit)(event);
                 }
                 return;
             }
         };
         // Trình soạn thảo có thể vừa cắt file về 0 byte và chưa ghi nội dung mới.
         if text.trim().is_empty() {
+            drop(current);
+            if !notify {
+                (self.emit)(Event::ConfigError(t!("file trống", "empty file").into()));
+            }
             return;
         }
         let event = match parse(&text) {
@@ -711,12 +723,14 @@ fn replace(path: &Path, bytes: &[u8], expected: Option<&str>) -> io::Result<()> 
     result
 }
 
-pub(crate) fn read_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
+fn read_json<T: serde::de::DeserializeOwned + Default>(path: &Path, emit: &dyn Fn(Event)) -> io::Result<T> {
     match fs::read(path) {
         Ok(bytes) => match serde_json::from_slice(&bytes) {
             Ok(value) => Ok(value),
             Err(_) => {
-                quarantine_unique(path)?;
+                let backup = quarantine_unique(path)?;
+                let name = backup.file_name().unwrap_or_default().to_string_lossy();
+                emit(Event::Say(tf!("Đã lưu dữ liệu hỏng vào {name}", "Damaged data saved as {name}")));
                 Ok(T::default())
             }
         },
@@ -740,9 +754,9 @@ pub(crate) fn backups(path: &Path) -> Vec<PathBuf> {
 }
 
 pub(crate) fn read_merged<T: serde::de::DeserializeOwned + Default + serde::Serialize>(
-    path: &Path, merge: impl Fn(T, T) -> T,
+    path: &Path, emit: &dyn Fn(Event), merge: impl Fn(T, T) -> T,
 ) -> io::Result<T> {
-    let mut value = read_json(path)?;
+    let mut value = read_json(path, emit)?;
     for alt in backups(path) {
         let Ok(extra) = fs::read(&alt).and_then(|b| serde_json::from_slice(&b).map_err(io::Error::other)) else { continue };
         value = merge(value, extra);
@@ -752,8 +766,8 @@ pub(crate) fn read_merged<T: serde::de::DeserializeOwned + Default + serde::Seri
     Ok(value)
 }
 
-fn read_state(path: &Path) -> io::Result<Saved> {
-    let mut saved = read_merged(path, |old, mut new: Saved| {
+fn read_state(path: &Path, emit: &dyn Fn(Event)) -> io::Result<Saved> {
+    let mut saved = read_merged(path, emit, |old, mut new: Saved| {
         new.recover(old);
         new.recovered = false;
         new
@@ -788,7 +802,7 @@ fn write_state(
         let before = pending.clone();
         let attempt = (|| -> io::Result<()> {
             if !*writable {
-                match read_state(&path) {
+                match read_state(&path, &*data.emit) {
                     Ok(old) => {
                         (data.emit)(Event::Recovered(Box::new(old.clone())));
                         recovered = Some(old);
@@ -1017,6 +1031,68 @@ mod tests {
         eprintln!("Mở sáu kho {:?}", start.elapsed());
         std::hint::black_box(&files);
         thread::sleep(Duration::from_secs(2));
+    }
+
+    #[test]
+    fn startup_reports_quarantined_state() {
+        for bytes in [b"".as_slice(), b"{"] {
+            let dir = Temp::new();
+            fs::write(dir.0.join("state.json"), bytes).unwrap();
+            let (_files, _, saved, rx) = dir.open();
+            assert_eq!(saved, Saved::default());
+            assert_eq!(fs::read(dir.0.join("state.broken.json")).unwrap(), bytes);
+            assert!(matches!(rx.try_recv(), Ok(Event::Say(msg)) if msg.contains("state.broken.json")));
+        }
+    }
+
+    #[test]
+    fn startup_reports_unavailable_settings_directory() {
+        let dir = Temp::new();
+        let roam = dir.0.join("roam");
+        fs::write(&roam, b"existing file").unwrap();
+        let (files, config, _, rx) = dir.open();
+        assert!(!files.config_created());
+        assert_eq!(config, Config::default());
+        assert_eq!(fs::read(roam).unwrap(), b"existing file");
+        assert!(matches!(rx.try_recv(), Ok(Event::Say(msg)) if !msg.is_empty()));
+    }
+
+    #[test]
+    fn startup_reports_locked_settings_without_replacing_them() {
+        let dir = Temp::new();
+        let roam = dir.0.join("roam");
+        fs::create_dir(&roam).unwrap();
+        let path = roam.join("config.toml");
+        let original = "[t3code]\nenabled=true";
+        fs::write(&path, original).unwrap();
+        let lock = OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+        let (_files, config, _, rx) = dir.open();
+        drop(lock);
+        assert_eq!(config, Config::default());
+        assert_eq!(fs::read_to_string(path).unwrap(), original);
+        assert!(matches!(rx.try_recv(), Ok(Event::Say(msg)) if !msg.is_empty()));
+    }
+
+    #[test]
+    fn startup_reports_empty_settings_without_replacing_them() {
+        check_startup_error(b"");
+    }
+
+    #[test]
+    fn startup_reports_invalid_encoding_without_replacing_settings() {
+        check_startup_error(b"\xff\xfe[\x00");
+    }
+
+    fn check_startup_error(bytes: &[u8]) {
+        let dir = Temp::new();
+        let roam = dir.0.join("roam");
+        fs::create_dir(&roam).unwrap();
+        let path = roam.join("config.toml");
+        fs::write(&path, bytes).unwrap();
+        let (_files, config, _, rx) = dir.open();
+        assert_eq!(config, Config::default());
+        assert_eq!(fs::read(path).unwrap(), bytes);
+        assert!(matches!(rx.try_recv(), Ok(Event::ConfigError(msg)) if !msg.is_empty()));
     }
 
     #[test]
@@ -1308,7 +1384,7 @@ folder = \"D:\\\\Anh\\\\Nen\"
         drop(lock);
         assert_eq!(fs::read(p).unwrap(), b"old");
         let alt = fs::read_dir(&dir.0).unwrap().flatten().find(|e| e.file_name().to_string_lossy().starts_with("state.new-")).unwrap();
-        assert_eq!(read_json::<Saved>(&alt.path()).unwrap(), saved);
+        assert_eq!(read_json::<Saved>(&alt.path(), &|_| {}).unwrap(), saved);
         assert_eq!(dir.open().2.todos, saved.todos);
         assert_eq!(rx.try_iter().filter(|e| matches!(e, Event::Say(_))).count(), 1);
     }

@@ -75,6 +75,7 @@ pub enum Event {
     Cleaned(Cleaned),
     CleanPartial(Cleaned),
     CleanFailed,
+    SleepFailed,
     /// Thông báo mới tới.
     Notice(Notice),
     /// Thông báo đang nằm trong trung tâm thông báo của Windows, mới nhất đứng trước.
@@ -389,6 +390,8 @@ pub enum Sys {
     Clipboard,
     Settings,
     SettingsWifi,
+    SettingsLocation,
+    SettingsKnownNetworks,
     SettingsBluetooth,
     SettingsQuiet,
     SettingsNight,

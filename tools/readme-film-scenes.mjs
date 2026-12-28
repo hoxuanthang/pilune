@@ -68,7 +68,7 @@ export default {
   },
   themes: { duration: 11.6, scenes: [[0, 'f-wall-cole', 'cole'], [1.5, 'f-wall-agapanthus', 'agapanthus'], [3, 'f-wall-bierstadt', 'bierstadt'], [4.5, 'f-wall-pourville', 'pourville'], [6, 'f-look-deep-tide', 'pourville'], [7.1, 'f-look-vampire', 'pourville'], [8.2, 'f-look-glacier', 'pourville'], [9.3, 'f-look-sage', 'pourville'], [10.4, 'f-look-obsidian', 'pourville']] },
   settings: {
-    duration: 11.6, view: [160, 60, 1120], scenes: [[0, settingsWin('s-Bar')], [1.6, settingsWin('s-Look')], [3.2, settingsWin('s-Pill')], [4.8, settingsWin('s-Alerts')], [6.4, settingsWin('s-Privacy')], ...series(8, .1, numbered('s-find-', 0, 7, 1, 1).map(n => settingsWin(n)))],
-    pointer: [[.2, [820, 560]], [1.5, `${settingsWin('s-Bar')}:Size and colors`, 'click'], [3.1, `${settingsWin('s-Bar')}:Pill panel`, 'click'], [4.7, `${settingsWin('s-Bar')}:Notifications`, 'click'], [6.3, `${settingsWin('s-Bar')}:Privacy`, 'click'], [7.7, [360, 190], 'click', .6]],
+    duration: 11.6, view: [160, 60, 1120], scenes: [[0, settingsWin('s-Hello')], [2, settingsWin('s-Pill')], [3.6, settingsWin('s-Bar')], [5.2, settingsWin('s-Look')], [6.6, settingsWin('s-Alerts')], ...series(8, .1, numbered('s-find-', 0, 7, 1, 1).map(n => settingsWin(n)))],
+    pointer: [[.2, [820, 560]], [1.9, `${settingsWin('s-Hello')}:Edit the pill and notch`, 'click'], [3.5, `${settingsWin('s-Hello')}:Bar`, 'click'], [5.1, `${settingsWin('s-Hello')}:Theme and text`, 'click'], [6.5, `${settingsWin('s-Hello')}:Notifications`, 'click'], [7.7, [360, 190], 'click', .6]],
   },
 };

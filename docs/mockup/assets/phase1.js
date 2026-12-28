@@ -51,7 +51,7 @@ const C1={
       +[['Cửa sổ mới','add'],['Bỏ ghim khỏi thanh','pin-off'],['Ẩn khỏi thanh','eye'],['Đổi icon','image'],0,['Đóng tất cả cửa sổ','dismiss'],['Buộc tắt','error-circle','bad']]
         .map(a=>a?`<button${a[2]?` class="${a[2]}"`:''}>${f(a[1])}${a[0]}</button>`:'<hr>').join('');
     lay.append(e)},
-  menupill:()=>mn([['Cài đặt Pilune','settings'],['Hiện taskbar Windows','desktop'],['Chạy cùng Windows','checkmark'],0,['Thoát Pilune','power']],860),
+  menupill:()=>mn([['Chỉnh Pill và Notch','options'],['Cài đặt Pilune','settings'],['Hiện taskbar Windows','desktop'],['Chạy cùng Windows','checkmark'],0,['Thoát Pilune','power']],860),
 };
 /* Nhóm: thanh (chụp dải 60 px), pill, bang, the */
 const ten={thanh:['clock','music'],pill:['clock','music','agent','code','vol','done','timer','msg',...Object.keys(S)],bang:Object.keys(P),the:['ai','pc/cpu','pc/gpu','pc/ram','pc/clean','tray',...Object.keys(C1)]};

@@ -373,6 +373,7 @@ fn every_scene_is_reached_by_real_clicks() {
 
     // Plugin: năm cụm trên thanh, bấm vào cụm thì thẻ mở ra.
     let mut plug = music;
+    let left = plug.config.bar.left.clone();
     let ids = ["stripe", "vercel", "sentry", "youtube", "plausible", "linear", "service-status"];
     plug.widgets.plugins = ids.map(plugin).into();
     plug.config.bar.left = ids[..3].iter().map(|s| s.to_string()).collect();
@@ -391,7 +392,7 @@ fn every_scene_is_reached_by_real_clicks() {
         s.save(&format!("plug-{id}"), vec![frames::loupe(size, card)]);
     }
     s.save("plug-all", vec![frames::settings(&Cx::new(&plug, 0, &ink), &Settings { tab: Tab::Plugins, ..Settings::default() })]);
-    plug.config.bar.left = pilune_core::config::Config::default().bar.left;
+    plug.config.bar.left = left;
 
     let mut look = plug;
     let base = look.themes.clone();
@@ -401,5 +402,5 @@ fn every_scene_is_reached_by_real_clicks() {
         s.shot(&format!("theme-{name}"), &look);
         s.save(&format!("look-{name}"), vec![frames::settings(&Cx::new(&look, 0, &ink), &Settings { tab: Tab::Look, ..Settings::default() })]);
     }
-    s.save("widgets", vec![frames::settings(&Cx::new(&look, 0, &ink), &Settings { tab: Tab::Bar, ..Settings::default() })]);
+    s.save("widgets", vec![frames::settings(&Cx::new(&look, 0, &ink), &Settings { tab: Tab::Bar, arrange: true, ..Settings::default() })]);
 }

@@ -405,7 +405,10 @@ fn line(cx: &Cx, at: &str, l: &Line) -> Node<Action> {
             kids.push(bar);
             kids.push(value(high.trim()).w(Len::Px(30.0)).justify(Align::End));
         }
-        _ if !l.value.is_empty() => kids.push(value(&l.value)),
+        _ if !l.value.is_empty() => kids.push(match &l.badge {
+            Some(g) => row([glyph(cx, g, 14.0).color(tone(cx, l.tone)), value(&l.value)]).gap(4.0),
+            None => value(&l.value),
+        }),
         _ => {}
     }
     if let Track::Side(v) = l.track {

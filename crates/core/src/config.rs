@@ -157,6 +157,13 @@ impl BarConfig {
     }
 }
 
+/// Bộ ô mà bản 0.1.0 và 0.1.1 tự ghi vào file lần đầu chạy.
+const OLD_BAR: (&[&str], &[&str]) = (&["wallpaper", "project", "machine", "quota"], &["apps", "github"]);
+const OLD_TILES: &[&str] = &[
+    "music", "weather", "agent", "project", "quota", "timer", "focus", "todos", "notifications", "dev_ports",
+    "clipboard", "shelf", "layouts", "coding_time", "server", "calendar",
+];
+
 impl Default for BarConfig {
     fn default() -> Self {
         let list = |v: &[&str]| v.iter().map(|s| s.to_string()).collect();
@@ -180,8 +187,8 @@ impl Default for BarConfig {
             height: 34,
             icon_size: 22,
             hidden_status: vec![],
-            left: list(&["wallpaper", "project", "machine", "quota"]),
-            right: list(&["apps", "github"]),
+            left: list(&["apps"]),
+            right: vec![],
         }
     }
 }
@@ -432,14 +439,27 @@ impl CoverQuality {
 }
 
 /// Ngôn ngữ giao diện, xem [`crate::lang`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Language {
     /// Tiếng Việt khi Windows có tiếng Việt trong danh sách ngôn ngữ, còn lại là tiếng Anh.
     #[default]
     Auto,
     Vi,
     En,
+    Other(u8),
+}
+
+impl<'de> serde::Deserialize<'de> for Language {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let code = String::deserialize(deserializer)?;
+        Ok(match code.as_str() {
+            "auto" => Self::Auto,
+            "vi" => Self::Vi,
+            "en" => Self::En,
+            _ => crate::lang::LANGUAGES.iter().position(|pair| pair.0 == code)
+                .map_or(Self::En, |i| Self::Other(i as u8 + 2)),
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -777,8 +797,7 @@ fn default_hide() -> u8 {
 
 fn default_tiles() -> Vec<String> {
     [
-        "music", "weather", "agent", "project", "quota", "timer", "focus", "todos", "notifications", "dev_ports",
-        "clipboard", "shelf", "layouts", "coding_time", "server", "calendar",
+        "music", "weather", "timer", "focus", "todos", "notifications", "clipboard", "shelf", "calendar",
     ]
     .map(String::from)
     .into()
@@ -1373,8 +1392,8 @@ icon_size = 22
 # Icons hidden from the status cluster.
 hidden_status = []
 # Clusters on each side of the pill, left to right. The status cluster sits in the right corner by default.
-left = [\"wallpaper\", \"project\", \"machine\", \"quota\"]
-right = [\"apps\", \"github\"]
+left = [\"apps\"]
+right = []
 
 [appearance]
 # \"auto\" (same as Windows), \"vi\" or \"en\".
@@ -1475,7 +1494,7 @@ hide_after = 5
 stay_for_music = true
 # Tiles in the main panel, in order. Besides widgets and plugins: music, agent, notifications, layouts.
 # A tile with nothing to show hides itself.
-tiles = [\"music\", \"weather\", \"agent\", \"project\", \"quota\", \"timer\", \"focus\", \"todos\", \"notifications\", \"dev_ports\", \"clipboard\", \"shelf\", \"layouts\", \"coding_time\", \"server\", \"calendar\"]
+tiles = [\"music\", \"weather\", \"timer\", \"focus\", \"todos\", \"notifications\", \"clipboard\", \"shelf\", \"calendar\"]
 # Show the Today card, the \"calendar\" tile in the main panel.
 today = true
 # Seconds a notification stays on the pill, 3 to 15.
@@ -1684,6 +1703,14 @@ pub fn parse(text: &str) -> Result<Config, String> {
         || (t.enabled && t.hotkey() == 0)
     {
         return Err(crate::t!("Kiểm tra vỏ, phím Win, phông, cỡ chữ (8–40), chiều cao (0.15–0.9) và cách mở terminal.", "Check shell, Win key, font, size (8–40), height (0.15–0.9) and terminal command.").into());
+    }
+    // Ai chưa sửa bộ ô có sẵn của bản cũ thì nhận bộ gọn hiện nay.
+    if cfg.bar.left == OLD_BAR.0 && cfg.bar.right == OLD_BAR.1 {
+        let new = BarConfig::default();
+        (cfg.bar.left, cfg.bar.right) = (new.left, new.right);
+    }
+    if cfg.pill.tiles == OLD_TILES {
+        cfg.pill.tiles = default_tiles();
     }
     cfg.bar.height = cfg.bar.height.clamp(30, 50);
     cfg.bar.icon_size = cfg.bar.icon_size.clamp(16, 32);
@@ -2431,6 +2458,25 @@ hidden = ["C:\\Games\\game.exe"]
         let parsed = parse(&edited).unwrap();
         assert_eq!(parsed.apps.groups, groups);
         assert_eq!(parsed.apps.order, order);
+    }
+
+    #[test]
+    fn untouched_old_layout_becomes_the_simple_one() {
+        let new = Config::default();
+        assert_eq!((new.bar.left.as_slice(), new.bar.right.len()), (["apps".to_string()].as_slice(), 0));
+        let old = parse(r#"
+[bar]
+left = ["wallpaper", "project", "machine", "quota"]
+right = ["apps", "github"]
+[pill]
+tiles = ["music", "weather", "agent", "project", "quota", "timer", "focus", "todos", "notifications", "dev_ports", "clipboard", "shelf", "layouts", "coding_time", "server", "calendar"]
+"#).unwrap();
+        assert_eq!((old.bar, old.pill.tiles), (new.bar, new.pill.tiles));
+
+        let mine = parse("[bar]\nleft = [\"project\", \"machine\"]\nright = [\"apps\", \"github\"]\n[pill]\ntiles = [\"quota\"]").unwrap();
+        assert_eq!(mine.bar.left, ["project", "machine"]);
+        assert_eq!(mine.bar.right, ["apps", "github"]);
+        assert_eq!(mine.pill.tiles, ["quota"]);
     }
 
     #[test]

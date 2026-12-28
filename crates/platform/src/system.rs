@@ -4,14 +4,15 @@ use pilune_core::msg::Sys;
 use std::sync::Mutex;
 use windows::Win32::{
     Foundation::{
-        CloseHandle, E_INVALIDARG, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, GetLastError, HANDLE,
+        CloseHandle, E_FAIL, E_INVALIDARG, ERROR_FILE_NOT_FOUND, ERROR_NOT_SUPPORTED, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS,
+        GetLastError, HANDLE, LPARAM, SetLastError, WPARAM,
     },
     Security::*,
     System::{Power::*, Shutdown::*, SystemServices::POWER_REQUEST_CONTEXT_VERSION, Threading::*},
     UI::{
         Input::KeyboardAndMouse::*,
         Shell::{SEE_MASK_FLAG_NO_UI, SHELLEXECUTEINFOW, ShellExecuteExW},
-        WindowsAndMessaging::SW_SHOWNORMAL,
+        WindowsAndMessaging::{GetDesktopWindow, SC_MONITORPOWER, SMTO_ABORTIFHUNG, SW_SHOWNORMAL, SendMessageTimeoutW, WM_SYSCOMMAND},
     },
 };
 use windows::core::{Error, HSTRING, PCWSTR, PWSTR, Result, w};
@@ -51,10 +52,13 @@ pub fn run(what: Sys) -> Result<()> {
     let target = match what {
         // SAFETY: Chỉ thực hiện khi nhận lệnh trực tiếp, không truyền con trỏ.
         Sys::Lock => return unsafe { LockWorkStation() },
-        Sys::Sleep | Sys::Restart | Sys::ShutDown => return power_action(what),
+        Sys::Sleep => return sleep(),
+        Sys::Restart | Sys::ShutDown => return power_action(what),
         Sys::Screenshot => "ms-screenclip:",
         Sys::Clipboard => return clipboard(),
         Sys::Settings => "ms-settings:",
+        Sys::SettingsLocation => "ms-settings:privacy-location",
+        Sys::SettingsKnownNetworks => "ms-settings:network-wifisettings",
         Sys::SettingsWifi => "ms-settings:network-wifi",
         Sys::SettingsBluetooth => "ms-settings:bluetooth",
         Sys::SettingsQuiet => "ms-settings:notifications",
@@ -105,6 +109,62 @@ fn clipboard() -> Result<()> {
         }
         Err(err)
     }
+}
+
+fn sleep() -> Result<()> {
+    let mut caps = SYSTEM_POWER_CAPABILITIES::default();
+    // SAFETY: Windows fills a writable structure of the required size.
+    if unsafe { GetPwrCapabilities(&mut caps) } == 0 {
+        return Err(Error::from_thread());
+    }
+    request_sleep(&caps, modern_standby, || power_action(Sys::Sleep))
+}
+
+fn request_sleep(
+    caps: &SYSTEM_POWER_CAPABILITIES,
+    modern: impl FnOnce() -> Result<()>,
+    classic: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    if caps.AoAc != 0 {
+        modern()
+    } else if caps.SystemS3 != 0 || caps.SystemS2 != 0 || caps.SystemS1 != 0 {
+        classic()
+    } else {
+        Err(ERROR_NOT_SUPPORTED.to_hresult().into())
+    }
+}
+
+fn modern_standby() -> Result<()> {
+    // Screen Off starts a Modern Standby session. Windows controls entry into low power.
+    // SAFETY: The desktop belongs to this session. Both message arguments are scalar.
+    unsafe {
+        let desktop = GetDesktopWindow();
+        SetLastError(ERROR_SUCCESS);
+        let sent = SendMessageTimeoutW(
+            desktop, WM_SYSCOMMAND, WPARAM(SC_MONITORPOWER as usize), LPARAM(2),
+            SMTO_ABORTIFHUNG, 2_000, None,
+        );
+        if sent.0 == 0 {
+            let status = GetLastError();
+            return Err(if status == ERROR_SUCCESS { E_FAIL } else { status.to_hresult() }.into());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn sleep_uses_only_the_supported_path_and_propagates_failure() {
+    let mut caps = SYSTEM_POWER_CAPABILITIES::default();
+    let unexpected = || panic!("unexpected power request");
+    let fail = || Err(Error::from(E_INVALIDARG));
+    assert_eq!(request_sleep(&caps, unexpected, unexpected).unwrap_err().code(), ERROR_NOT_SUPPORTED.to_hresult());
+    caps.SystemS3 = 1;
+    request_sleep(&caps, unexpected, || Ok(())).unwrap();
+    assert_eq!(request_sleep(&caps, unexpected, fail).unwrap_err().code(), E_INVALIDARG);
+    caps.AoAc = 1;
+    assert_eq!(request_sleep(&caps, fail, unexpected).unwrap_err().code(), E_INVALIDARG);
+    caps.SystemS3 = 0;
+    request_sleep(&caps, || Ok(()), unexpected).unwrap();
 }
 
 fn power_action(what: Sys) -> Result<()> {

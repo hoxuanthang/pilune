@@ -19,6 +19,7 @@ pub mod downloads;
 pub mod files;
 pub mod focus;
 pub mod find;
+mod gamepad;
 pub mod github;
 pub mod google;
 mod hid;

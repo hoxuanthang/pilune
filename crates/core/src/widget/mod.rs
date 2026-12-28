@@ -143,6 +143,8 @@ pub struct Line {
     pub tone: Tone,
     /// Đường nhỏ đứng trước `value`.
     pub spark: Vec<f32>,
+    /// Dấu nhỏ sát trước `value`, như tia sét khi đang sạc.
+    pub badge: Option<Glyph>,
     pub track: Track,
     pub end: End,
     pub action: Option<Action>,
@@ -274,6 +276,10 @@ impl Line {
         self.mark = Some(mark);
         self
     }
+    pub fn badge(mut self, badge: Option<Glyph>) -> Self {
+        self.badge = badge;
+        self
+    }
     pub fn tone(mut self, tone: Tone) -> Self {
         self.tone = tone;
         self
@@ -319,17 +325,21 @@ impl Group {
         [Group::Code, Group::Machine, Group::Time, Group::Weather, Group::Work, Group::Online];
 
     pub fn name(self) -> &'static str {
-        self.localized(crate::lang::english())
+        self.with_label(crate::lang::label)
     }
 
     pub(crate) fn localized(self, english: bool) -> &'static str {
+        self.with_label(|vi, en| if english { en } else { vi })
+    }
+
+    fn with_label(self, label: impl FnOnce(&'static str, &'static str) -> &'static str) -> &'static str {
         match self {
-            Group::Code => if english { "Code" } else { "Viết code" },
-            Group::Machine => if english { "PC" } else { "Máy tính" },
-            Group::Time => if english { "Date and time" } else { "Ngày giờ" },
-            Group::Weather => if english { "Weather" } else { "Thời tiết" },
-            Group::Work => if english { "Work" } else { "Công việc" },
-            Group::Online => if english { "Online" } else { "Trên mạng" },
+            Group::Code => label("Viết code", "Code"),
+            Group::Machine => label("Máy tính", "PC"),
+            Group::Time => label("Ngày giờ", "Date and time"),
+            Group::Weather => label("Thời tiết", "Weather"),
+            Group::Work => label("Công việc", "Work"),
+            Group::Online => label("Trên mạng", "Online"),
         }
     }
 }

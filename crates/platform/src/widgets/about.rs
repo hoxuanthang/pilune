@@ -141,6 +141,10 @@ fn normalize_windows_name(product: &str, build: &str) -> String {
     product.to_string()
 }
 
+pub fn windows_build() -> Option<u32> {
+    read_windows_version().1.parse().ok()
+}
+
 fn read_windows_version() -> (String, String) {
     const KEY: PCWSTR = w!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
     let product = reg_sz(KEY, w!("ProductName"));

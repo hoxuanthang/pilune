@@ -112,17 +112,12 @@ impl RegIconEntry {
     }
 }
 
-pub(crate) fn is_vietnamese_ime(exe_lower: &str) -> bool {
-    let stem = exe_lower.strip_suffix(".exe").unwrap_or(exe_lower);
-    ["unikey", "evkey", "openkey", "gotiengviet", "vietkey", "labankey", "winvnkey"].iter().any(|n| stem.starts_with(n))
-}
-
 /// Chọn khoá ghim mặc định: mọi icon Windows đang cho luôn hiện, cộng thêm UniKey, EVKey, OpenKey.
 pub fn collect_default_pins(entries: &[RegIconEntry]) -> Vec<String> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     for entry in entries {
-        if !(entry.promoted || is_vietnamese_ime(&entry.exe_name)) {
+        if !(entry.promoted || pilune_core::data::is_vietnamese_ime(&entry.exe_name)) {
             continue;
         }
         let Some(key) = entry.stable_key() else {

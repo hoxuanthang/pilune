@@ -147,7 +147,7 @@ fn hello_settings_tab_renders_with_all_first_run_items() {
     let mut texts = vec![];
     collect_texts(&node, &laid, &mut texts);
     for must in [
-        "Bắt đầu",
+        "Tổng quan",
         "Vị trí thanh",
         "Dáng của pill",
         "Chạy cùng Windows",
@@ -172,7 +172,7 @@ fn hello_settings_tab_renders_with_all_first_run_items() {
     assert_eq!((laid2.rect.w, laid2.rect.h), view::settings::SIZE);
 
     // Ảnh tham khảo trang Thanh (không có trang Bắt đầu) để đặt cạnh soi bằng mắt.
-    let ref_s = Settings { tab: Tab::Bar, hello: false, ..Settings::default() };
+    let ref_s = Settings { tab: Tab::Bar, arrange: true, hello: false, ..Settings::default() };
     let ref_f = pilune::frames::settings(&Cx::new(&app, 0, &ink), &ref_s);
     let ref_node = ref_f.content.fill(ref_f.fill);
     let ref_laid = look("settings-reference-bar", &ink, &ref_node, false);
