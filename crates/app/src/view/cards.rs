@@ -1113,13 +1113,18 @@ fn tray(cx: &Cx) -> Node<Action> {
         .on_nav(|k| Some(Action::TrayNav(k)))
         .accept(0, |id, _| Action::TrayDrop { id, pinned: false, before: None });
     }
-    let rows = hidden.chunks(5).map(|line| row(line.iter().map(tray_cell).collect::<Vec<_>>()).gap(3.0));
+    let surface = cx.card_surface();
+    let dark = pilune_core::tray_icon::is_dark_surface(surface);
+    let rows = hidden
+        .chunks(5)
+        .map(|line| row(line.iter().map(|t| tray_cell(cx, t, surface, dark)).collect::<Vec<_>>()).gap(3.0));
     let grid = col(rows.collect::<Vec<_>>()).gap(3.0).align(Align::Start);
     let picked = cx.app.tray_picked.filter(|&i| i < hidden.len());
     let board = match picked {
         Some(i) => {
+            let pick_bg = if dark { WHITE.alpha(0.24) } else { BLACK.alpha(0.14) };
             let mark = blank(Len::Px(40.0), 40.0)
-                .bg(WHITE.alpha(0.16))
+                .bg(pick_bg)
                 .radius(11.0)
                 .key(Key::of("tray-picked"), Motion::Stretch);
             let at = row([mark]).pad((i % 5) as f32 * 43.0, (i / 5) as f32 * 43.0, 0.0, 0.0);
@@ -1150,14 +1155,25 @@ fn tray(cx: &Cx) -> Node<Action> {
     .accept(0, |id, _| Action::TrayDrop { id, pinned: false, before: None })
 }
 
-fn tray_cell(t: &TrayIcon) -> Node<Action> {
+fn tray_cell(cx: &Cx, t: &TrayIcon, surface: Color, dark: bool) -> Node<Action> {
     let none = Rect { x: 0, y: 0, w: 0, h: 0 };
     let click = |c| Action::TrayClick(t.id, c, none);
-    row([super::tray_image(t, 20.0)])
-        .size(40.0, 40.0)
-        .center()
+    let (hover_bg, ring_color) = if dark {
+        (WHITE.alpha(0.22), WHITE.alpha(0.26))
+    } else {
+        (BLACK.alpha(0.14), BLACK.alpha(0.22))
+    };
+    let content = row([super::tray_image(t, 20.0, surface)]).size(40.0, 40.0).center();
+    let cell = if cx.app.tray_over == Some(t.id) {
+        let ring = shape(Shape::Edge { width: 1.0, value: 1.0, color: ring_color }, Len::Px(40.0), Len::Px(40.0))
+            .radius(11.0);
+        stack([content, ring]).size(40.0, 40.0)
+    } else {
+        content
+    };
+    cell
         .radius(11.0)
-        .hover(WHITE.alpha(0.14))
+        .hover(hover_bg)
         .key(super::tray_key(t.id), Motion::Slide)
         .button(&t.tip, click(TrayClick::Left))
         .on(Gesture::Right, click(TrayClick::Right))

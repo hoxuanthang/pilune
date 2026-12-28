@@ -515,7 +515,7 @@ pub fn pop(cx: &Cx, place: &Place, screen_w: f32, anchor: RectF) -> Option<Frame
     };
     let rect = RectF { x, y, w: size.w, h: size.h };
     let in_start = matches!(place, Place::Menu(Menu::StartApp(_)));
-    Some(decorate(
+    let mut framed = decorate(
         cx,
         Frame {
             enter: previewing.then_some(Action::PreviewEnter),
@@ -528,7 +528,28 @@ pub fn pop(cx: &Cx, place: &Place, screen_w: f32, anchor: RectF) -> Option<Frame
             ..frame(Key::of(id), if in_start { rect } else { at_edge(cx, rect) }, content)
         },
         true,
-    ))
+    );
+    // Tách bảng khay hệ thống khỏi hình nền tối bằng viền mảnh tinh tế khi người dùng chưa bật `thin_border`.
+    if matches!(place, Place::Card(Card::Tray))
+        && !cx.theme().surface.thin_border
+        && !is_clear(&framed.fill)
+    {
+        let edge_r = framed.radius[0].max(framed.radius[2]);
+        let color = if pilune_core::tray_icon::is_dark_surface(cx.card_surface()) {
+            WHITE.alpha(0.12)
+        } else {
+            BLACK.alpha(0.12)
+        };
+        let border = shape(
+            UiShape::Edge { width: 1.0, value: 1.0, color },
+            Len::Px(framed.rect.w),
+            Len::Px(framed.rect.h),
+        )
+        .radius(edge_r)
+        .key(Key::of("tray-border"), Motion::Slide);
+        framed.content = stack([framed.content, border]).size(framed.rect.w, framed.rect.h);
+    }
+    Some(framed)
 }
 
 /// Khung Alt+Tab, giữa mép trên màn hình, kể cả khi thanh ở dưới.

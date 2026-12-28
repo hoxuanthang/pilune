@@ -23,11 +23,15 @@ pub mod switch;
 pub mod taskmgr;
 mod widget;
 
+use std::cell::RefCell;
+use std::sync::{Arc, Weak};
+
 use pilune_core::app::App;
-use pilune_core::color::{Color, Theme, WHITE};
+use pilune_core::color::{Color, Theme, WHITE, mix_color};
 use pilune_core::config::Shape;
-use pilune_core::data::{MonitorId, Net, Tool, TrayIcon, Volume};
+use pilune_core::data::{Bitmap, MonitorId, Net, Pic, Tool, TrayIcon, Volume};
 use pilune_core::msg::Action;
+use pilune_core::tray_icon::{adapt_for_dark_surface, is_dark_surface};
 use pilune_ui::Ink;
 use pilune_ui::node::{Key, Kind, Len, Motion, Node, icon, pic, row, text};
 
@@ -119,6 +123,22 @@ impl<'a> Cx<'a> {
     pub fn glass(&self) -> bool {
         self.app.glass()
     }
+
+    /// Màu nền hiệu dụng của các thẻ bật lên (như bảng khay ẩn) để quyết định độ tương phản icon/viền.
+    pub(crate) fn card_surface(&self) -> Color {
+        let t = self.theme();
+        mix_color(t.top, t.surface.bottom, 0.45)
+    }
+
+    /// Màu nền hiệu dụng của thanh (nơi đặt các icon khay đã ghim).
+    pub(crate) fn bar_surface(&self) -> Color {
+        let t = self.theme();
+        if self.notch() {
+            if t.strip.is_some() { t.deep } else { t.surface.notch_strip }
+        } else {
+            mix_color(t.top, t.deep, 0.5)
+        }
+    }
 }
 
 /// Tính khoá FNV-1a trong ngữ cảnh `const`, trùng hoàn toàn với [`Key::of`].
@@ -207,14 +227,40 @@ pub fn tool_badge(tool: Tool, large: bool) -> Node<Action> {
     row([inner]).size(box_sz, box_sz).bg(bg).radius(rad).center()
 }
 
+/// Giữ lại bản đã chỉnh tương phản trên nền tối theo từng `Pic` để giữ nguyên con trỏ `Arc` giữa các lần dựng lại.
+fn adapted_tray_pic(p: &Pic, bg: Color) -> Pic {
+    const MAX_CACHE: usize = 64;
+    if !is_dark_surface(bg) {
+        return p.clone();
+    }
+    thread_local! {
+        static CACHE: RefCell<Vec<(Weak<Bitmap>, Pic)>> = const { RefCell::new(Vec::new()) };
+    }
+    let ptr = Arc::as_ptr(&p.0);
+    CACHE.with_borrow_mut(|cache| {
+        if let Some((_, hit)) = cache.iter().find(|(src, _)| src.strong_count() > 0 && src.as_ptr() == ptr) {
+            return hit.clone();
+        }
+        cache.retain(|(src, _)| src.strong_count() > 0);
+        if cache.len() >= MAX_CACHE {
+            cache.remove(0);
+        }
+        let adapted = adapt_for_dark_surface(p);
+        cache.push((Arc::downgrade(&p.0), adapted.clone()));
+        adapted
+    })
+}
+
 /// Icon khay thật của app. Ảnh nhỏ hơn ô thì giữ cỡ gốc, không phóng mờ. Không có ảnh thì để trống ô.
-pub(crate) fn tray_image(t: &TrayIcon, max: f32) -> Node<Action> {
-    let Some(p) = &t.icon else {
+/// Icon đơn sắc tối trên nền tối được tự động đảo độ sáng giữ alpha và chi tiết bên trong.
+pub(crate) fn tray_image(t: &TrayIcon, max: f32, bg: Color) -> Node<Action> {
+    let Some(raw) = &t.icon else {
         return Node::new(Kind::Space).size(max, max);
     };
+    let p = adapted_tray_pic(raw, bg);
     let (w, h) = (p.0.w as f32, p.0.h as f32);
     let s = (max / w).min(max / h).min(1.0);
-    pic(p, w * s, h * s)
+    pic(&p, w * s, h * s)
 }
 
 /// Icon mạng theo trạng thái và số vạch sóng Wi-Fi.
