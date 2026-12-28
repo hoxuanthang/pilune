@@ -419,10 +419,25 @@ pub fn parse_key(key: &str) -> Option<(Tool, &str)> {
     Some((*TOOLS.iter().find(|t| t.key() == tool)?, account)).filter(|x| !x.1.is_empty())
 }
 
+/// Tên dài nhất giữ lại khi đổi trong Cài đặt.
+pub const NAME_MAX: usize = 40;
+
+/// Tên người dùng gõ: bỏ ký tự điều khiển và khoảng trắng thừa, cắt cho vừa [`NAME_MAX`] chữ.
+pub fn clean_name(text: &str) -> String {
+    let text: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    text.chars().take(NAME_MAX).collect::<String>().trim_end().into()
+}
+
+/// Tên người dùng đặt cho tài khoản có khoá `key`. Để trống là chưa đặt.
+pub fn own_name<'a>(c: &'a QuotaBar, key: &str) -> Option<&'a str> {
+    c.names.get(key).map(String::as_str).filter(|s| !s.trim().is_empty())
+}
+
 /// Tên để hiện: tên người dùng đặt, không thì mã của trang khi công cụ có nhiều tài khoản.
 pub fn account_name<'a>(c: &'a QuotaBar, all: &'a [Quota], q: &'a Quota) -> Option<&'a str> {
-    if let Some(name) = c.names.get(&key(q.tool, &q.account)).filter(|s| !s.trim().is_empty()) {
-        return Some(name.as_str());
+    if let Some(name) = own_name(c, &key(q.tool, &q.account)) {
+        return Some(name);
     }
     let several = all.iter().filter(|o| o.tool == q.tool).count() > 1;
     (several || q.tool == Tool::Other).then_some(q.account.as_str())
@@ -431,6 +446,13 @@ pub fn account_name<'a>(c: &'a QuotaBar, all: &'a [Quota], q: &'a Quota) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_names_are_cleaned_and_cut_by_letters() {
+        assert_eq!(clean_name("  Thắng\t \r\n\"phụ\" 'x' \\ "), "Thắng \"phụ\" 'x' \\");
+        assert_eq!(clean_name(" \u{7} "), "");
+        assert_eq!(clean_name(&"ế".repeat(200)), "ế".repeat(NAME_MAX));
+    }
 
     const NOW: Unix = 1_000_000_000;
 

@@ -2236,6 +2236,36 @@ mod tests {
     }
 
     #[test]
+    fn account_names_are_written_without_touching_the_rest() {
+        let put = |text: &str, key: &str, name: &str| {
+            edit(text, &Edit::Put("quota.names".into(), key.into(), Value::Text(name.into()))).unwrap()
+        };
+        let src = "# Của tôi\n[quota] # hạn mức\nsource = \"monitor\"\naccounts = [\"codex/live\"] # thứ tự\n\n\
+                   [quota.names] # tên\n# tài khoản chính\n\"codex/live\" = \"Thắng\" # đừng đổi\n\"codex/phu\" = \"Phụ\"\n\
+                   \"codex/team\" = \"Team\"\n\"antigravity/agy1\" = \"Chính\"\n\"antigravity/agy2\" = \"Phụ\"\n\n[bar]\ngap = 7 # hẹp\n";
+        let odd = "Nhà \"A\" 'B' \\ # [x] = ế";
+        let once = put(src, "claude/main", odd);
+        for line in src.lines() {
+            assert!(once.lines().any(|l| l == line), "mất dòng '{line}':\n{once}");
+        }
+        let c = parse(&once).unwrap();
+        assert_eq!((c.quota.names.len(), c.quota.names["claude/main"].as_str(), c.bar.gap), (6, odd, 7));
+
+        // Đổi rồi xoá tên: chú thích còn nguyên, tên khác không đổi, tên trống coi như chưa đặt.
+        let cleared = put(&put(&once, "codex/live", "Mới"), "codex/live", "");
+        assert_eq!(cleared, once.replace("\"Thắng\"", "\"\""));
+        let q = parse(&cleared).unwrap().quota;
+        assert_eq!(crate::monitor::own_name(&q, "codex/live"), None);
+        assert_eq!(crate::monitor::own_name(&q, "antigravity/agy1"), Some("Chính"));
+
+        // File chưa có mục này, có mục trống, hoặc trống hẳn.
+        for text in ["", "[quota]\nsource = \"monitor\"\n\n[bar]\ngap = 7\n", DEFAULT] {
+            let q = parse(&put(text, "claude/main", "Tên ế")).unwrap().quota;
+            assert_eq!(q.names.into_iter().collect::<Vec<_>>(), [("claude/main".to_string(), "Tên ế".to_string())]);
+        }
+    }
+
+    #[test]
     fn ram_quiet_windows_defaults_false_and_keeps_old_config_valid() {
         assert!(!Config::default().ram.quiet_windows);
         assert!(!parse("[ram]\nauto = true\n").unwrap().ram.quiet_windows);

@@ -243,7 +243,9 @@ fn the_bar_names_accounts_of_one_tool_and_never_invents_a_zero() {
     let bar = |app: &App| words(&view::cluster(&Cx::new(app, 0, &ink), view::Cluster::Quota)).concat();
     assert_eq!(bar(&app), "Mẫu44%b–66%");
     app.config.quota.show = vec!["codex/a".into()];
-    assert_eq!(bar(&app), "44%");
+    assert_eq!(bar(&app), "Mẫu44%", "tên tự đặt thì luôn hiện");
+    app.config.quota.show = vec!["codex/b".into()];
+    assert_eq!(bar(&app), "–", "chưa đặt tên và chỉ có một tài khoản thì không ghi mã");
 }
 
 #[test]
@@ -253,7 +255,7 @@ fn picked_accounts_follow_the_users_order_and_stay_in_the_card() {
     let before = all(&view::card(&Cx::new(&app, 0, &ink), &Card::Quota));
     let bar = |app: &App| words(&view::cluster(&Cx::new(app, 0, &ink), view::Cluster::Quota)).concat();
     app.config.quota.accounts = ["antigravity/b", "codex/gone", "codex/a", "claude/a"].map(String::from).into();
-    assert_eq!(bar(&app), "66%44%33%", "đúng thứ tự, bỏ qua tài khoản trang không có");
+    assert_eq!(bar(&app), "66%Mẫu44%33%", "đúng thứ tự, bỏ qua tài khoản trang không có");
     assert_eq!(all(&view::card(&Cx::new(&app, 0, &ink), &Card::Quota)), before, "thẻ vẫn đủ mọi tài khoản");
 
     // Mỗi tài khoản kéo được, bấm vẫn mở thẻ. Còn một tài khoản thì kéo cả cụm như trước.
@@ -346,11 +348,83 @@ fn settings_list_every_account_and_only_shown_ones_can_be_dragged() {
     let node = view::settings::settings(&Cx::new(&app, 0, &ink), app.settings.as_ref().unwrap());
     let mut rows = vec![];
     dragged(&node, &mut rows);
-    assert_eq!(rows, ["Codex b", "Codex goneTrang đang không có, vẫn giữ chỗ", "Codex Mẫu"]);
+    assert_eq!(rows, ["Codex bĐổi tên", "Codex goneTrang đang không có, vẫn giữ chỗĐổi tên", "Codex MẫuĐổi tên"]);
     let text = all(&node);
     for want in ["Tài khoản hiện trên thanh", "Antigravity a", "Antigravity b", "|Claude|"] {
         assert!(text.contains(want), "thiếu '{want}': {text}");
     }
+}
+
+#[test]
+fn a_renamed_account_changes_everywhere_at_once() {
+    use pilune_core::settings::{Do, Slot, Tab as Page};
+    use pilune_ui::node::Gesture;
+    let ink = Ink::new().unwrap();
+    let mut app = monitored(&ink);
+    app.config.quota.accounts = ["claude/a", "codex/a", "codex/b"].map(String::from).into();
+    let run = |app: &mut App, what: Do| {
+        app.on(app.now + 1, Msg::Do(0, Action::Settings(what)));
+    };
+    let settings = |app: &App| view::settings::settings(&Cx::new(app, 0, &ink), app.settings.as_ref().unwrap());
+    let bar = |app: &App| words(&view::cluster(&Cx::new(app, 0, &ink), view::Cluster::Quota)).concat();
+    fn actions(n: &Node<Action>, out: &mut Vec<Action>) {
+        out.extend(n.on.iter().map(|(_, a)| a.clone()));
+        if let Kind::Row(k) | Kind::Col(k) | Kind::Stack(k) = &n.kind {
+            k.iter().for_each(|n| actions(n, out));
+        }
+    }
+    fn sorts(n: &Node<Action>) -> usize {
+        let (Kind::Row(k) | Kind::Col(k) | Kind::Stack(k)) = &n.kind else { return 0 };
+        usize::from(n.sort.is_some()) + k.iter().map(sorts).sum::<usize>()
+    }
+    let edit = |key: &str| Do::Edit(Some(Slot::AccountName(key.into())));
+    run(&mut app, Do::Open(Page::Ai));
+    assert_eq!(bar(&app), "33%Mẫu44%b–");
+
+    // Tài khoản nào cũng có nút đổi tên, kể cả Claude và tài khoản đang tắt.
+    let mut before = vec![];
+    actions(&settings(&app), &mut before);
+    for key in ["claude/a", "codex/a", "codex/b", "antigravity/a", "antigravity/b"] {
+        assert!(before.contains(&Action::Settings(edit(key))), "{key} không đổi tên được");
+    }
+    let switches = |list: &[Action]| list.iter().filter(|a| matches!(a, Action::Settings(Do::Part("quota", _)))).count();
+    assert_eq!((switches(&before), sorts(&settings(&app))), (5, 3));
+
+    // Dòng đang gõ chỉ còn ô nhập, không có công tắc và không kéo được.
+    run(&mut app, edit("claude/a"));
+    let node = settings(&app);
+    let mut typing = vec![];
+    actions(&node, &mut typing);
+    assert_eq!((switches(&typing), sorts(&node)), (4, 2));
+    assert!(typing.contains(&Action::Settings(Do::Blur)));
+    fn field(n: &Node<Action>) -> bool {
+        match &n.kind {
+            Kind::Input { .. } => n.on.iter().any(|(g, _)| *g == Gesture::Blur) && n.sort.is_none(),
+            Kind::Row(k) | Kind::Col(k) | Kind::Stack(k) => k.iter().any(field),
+            _ => false,
+        }
+    }
+    assert!(field(&node));
+
+    let name = "Thắng \"chính\" 'nhà'";
+    run(&mut app, Do::Typing(name.into()));
+    run(&mut app, Do::Blur);
+    assert_eq!(bar(&app), format!("33%Mẫu44%b–").replacen("33%", &format!("{name}33%"), 1));
+    let cx = Cx::new(&app, 0, &ink);
+    assert!(all(&view::card(&cx, &Card::Quota)).contains(&format!("|{name}|")));
+    assert!(all(&settings(&app)).contains(&format!("Claude {name}|")));
+    let menu = Menu::Cluster("quota");
+    assert!(all(&view::menu(&cx, &menu)).contains(&format!("Claude {name}")));
+
+    // Tên dài nhất vẫn không làm cụm rộng quá, và để trống thì về như cũ.
+    let width = |app: &App| layout(&ink, &view::cluster(&Cx::new(app, 0, &ink), view::Cluster::Quota), 2000.0, 60.0).rect.w;
+    let short = width(&app);
+    run(&mut app, edit("claude/a"));
+    run(&mut app, Do::Typed("ế".repeat(300)));
+    assert!(width(&app) <= short + 64.0, "{} so với {short}", width(&app));
+    run(&mut app, edit("claude/a"));
+    run(&mut app, Do::Typed(String::new()));
+    assert_eq!(bar(&app), "33%Mẫu44%b–");
 }
 
 #[test]

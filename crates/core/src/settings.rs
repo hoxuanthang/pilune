@@ -298,6 +298,8 @@ pub enum Slot {
     ThemeRename(String),
     /// Gõ hoặc dán tay mã chia sẻ `pilune-1:…`.
     ThemePasteCode,
+    /// Tên riêng của tài khoản AI có khoá này, như `codex/work`.
+    AccountName(String),
 }
 
 /// Cụm đang được kéo đi, ngay trên thanh hoặc trong Cài đặt. Thứ tự trong `config` đổi theo từng bước kéo, thả ra mới ghi.
@@ -413,6 +415,8 @@ pub enum Do {
     Typed(String),
     /// Ghi chữ đang có trong ô.
     Save,
+    /// Bấm ra ngoài ô đang gõ. Ô tên tài khoản thì ghi, ô khác vẫn mở.
+    Blur,
     /// `Esc`: thôi gõ, thôi xem chi tiết, rồi mới đóng cửa sổ.
     Escape,
     Minimize,
@@ -589,7 +593,16 @@ impl App {
             s.cancel_mail(fx);
             s.mail = mail::Wizard::default();
         }
+        // Đang gõ tên tài khoản mà bấm sang việc khác thì ghi tên trước.
+        let typing = matches!(
+            what,
+            Do::Edit(None) | Do::Typing(_) | Do::Typed(_) | Do::Save | Do::Escape | Do::Mail(_) | Do::ApplyShareCode(_) | Do::ApplyPickedColor(..)
+        );
+        if !typing && self.settings.as_ref().is_some_and(|s| matches!(s.editing, Some(Slot::AccountName(_)))) {
+            self.settings_do(mon, Do::Save, fx);
+        }
         match what {
+            Do::Blur => {}
             Do::Open(tab) => {
                 // Bấm sang trang khác ngay trong cửa sổ thì nó đang ở trước rồi.
                 self.settings_up = self.settings.is_none() || self.open.is_some();
@@ -1376,6 +1389,7 @@ impl App {
                 .map(|t| t.name.clone())
                 .unwrap_or_default(),
             Slot::ThemePasteCode => String::new(),
+            Slot::AccountName(key) => self.config.quota.names.get(key).cloned().unwrap_or_default(),
             Slot::Text(section, key) => {
                 let c = &self.config;
                 match (section.as_str(), key.as_str()) {
@@ -1594,11 +1608,28 @@ impl App {
         }
     }
 
+    /// Đổi tên tài khoản AI. Trống là về tên mặc định: khoá đang có trong file thành chuỗi rỗng, để giữ chú thích quanh nó.
+    fn name_account(&mut self, key: String, text: &str, fx: &mut Vec<Effect>) {
+        let names = &mut self.config.quota.names;
+        let old = names.get(&key).map_or("", String::as_str);
+        // Mở ra rồi đóng lại thì tên viết tay trong file giữ nguyên, dù dài hơn mức cho gõ.
+        if text == old.trim() {
+            return;
+        }
+        let name = crate::monitor::clean_name(text);
+        if name == old {
+            return;
+        }
+        put(fx, "quota.names", &key, Value::Text(name.clone()));
+        names.insert(key, name);
+    }
+
     fn typed(&mut self, slot: Slot, text: &str, fx: &mut Vec<Effect>) {
         // "Tên địa chỉ": địa chỉ là từ cuối cùng.
         let pair = || text.rsplit_once(char::is_whitespace).map(|(a, b)| (a.trim().to_string(), b.to_string()));
         match slot {
             Slot::PageName => self.rename_page(text, fx),
+            Slot::AccountName(key) => self.name_account(key, text, fx),
             Slot::Text(section, key) if section.starts_with("plugin.") => {
                 if let Some(s) = &mut self.settings {
                     s.stage_field(&key, text);
@@ -2041,6 +2072,96 @@ mod tests {
     fn saved(list: &[&str]) -> [Effect; 1] {
         let list = Value::List(list.iter().map(|s| s.to_string()).collect());
         [Effect::EditConfig(Edit::Put("quota".into(), "accounts".into(), list))]
+    }
+
+    fn renamed(key: &str, name: &str) -> [Effect; 1] {
+        [Effect::EditConfig(Edit::Put("quota.names".into(), key.into(), Value::Text(name.into())))]
+    }
+
+    fn name_slot(key: &str) -> Do {
+        Do::Edit(Some(Slot::AccountName(key.into())))
+    }
+
+    #[test]
+    fn accounts_are_renamed_cleared_and_left_alone() {
+        let mut app = picking();
+        let owned = [("codex/a", "Thắng"), ("codex/b", "Phụ"), ("codex/c", "Team")];
+        app.config.quota.names = owned.map(|(k, v)| (k.to_string(), v.to_string())).into();
+        let before = app.config.quota.names.clone();
+        run(&mut app, Do::Open(Tab::Ai));
+        let text = |app: &App| app.settings.as_ref().unwrap().text.clone();
+
+        // Mở ra rồi Enter, bấm ra ngoài, Esc hay Thôi mà không đổi gì thì không ghi.
+        for end in [Do::Typed("Thắng".into()), Do::Blur, Do::Escape, Do::Edit(None)] {
+            run(&mut app, name_slot("codex/a"));
+            assert_eq!(text(&app), "Thắng");
+            assert_eq!(run(&mut app, end), []);
+            assert_eq!(app.settings.as_ref().unwrap().editing, None);
+        }
+        // Gõ dở rồi bỏ thì giữ tên cũ.
+        for end in [Do::Escape, Do::Edit(None)] {
+            run(&mut app, name_slot("codex/a"));
+            run(&mut app, Do::Typing("Khác".into()));
+            assert_eq!(run(&mut app, end), []);
+        }
+        assert_eq!(app.config.quota.names, before);
+
+        // Claude chưa có tên: để trống thì không ghi gì, gõ tên thì thêm khoá mới.
+        run(&mut app, name_slot("claude/main"));
+        assert_eq!(text(&app), "");
+        assert_eq!(run(&mut app, Do::Typed("  ".into())), []);
+        run(&mut app, name_slot("claude/main"));
+        assert_eq!(run(&mut app, Do::Typed(" Claude \"nhà\" 'tôi' ".into())), renamed("claude/main", "Claude \"nhà\" 'tôi'"));
+        assert_eq!(app.config.quota.names["claude/main"], "Claude \"nhà\" 'tôi'");
+
+        // Xoá tên thì về mặc định, và xoá lần nữa không ghi lại.
+        run(&mut app, name_slot("codex/a"));
+        assert_eq!(run(&mut app, Do::Typed(String::new())), renamed("codex/a", ""));
+        let q = app.quotas.iter().find(|q| q.account == "a").unwrap();
+        assert_eq!(crate::monitor::account_name(&app.config.quota, &app.quotas, q), Some("a"));
+        run(&mut app, name_slot("codex/a"));
+        assert_eq!(run(&mut app, Do::Typed(String::new())), []);
+
+        // Tên quá dài thì cắt theo chữ, không cắt giữa chữ có dấu.
+        run(&mut app, name_slot("codex/b"));
+        assert_eq!(run(&mut app, Do::Typed("ế".repeat(200))), renamed("codex/b", &"ế".repeat(crate::monitor::NAME_MAX)));
+        assert_eq!(app.config.quota.names["codex/c"], "Team");
+        assert_eq!(bar(&app), ["claude/main", "codex/a", "codex/b", "codex/c"], "đổi tên không đổi thứ tự");
+    }
+
+    #[test]
+    fn doing_something_else_saves_the_account_name_first() {
+        let start = || {
+            let mut app = picking();
+            run(&mut app, Do::Open(Tab::Ai));
+            run(&mut app, name_slot("codex/b"));
+            run(&mut app, Do::Typing("Mới".into()));
+            app
+        };
+        let saves = |what: Do| {
+            let mut app = start();
+            let fx = run(&mut app, what.clone());
+            assert_eq!(fx.first(), Some(&renamed("codex/b", "Mới")[0]), "{what:?}");
+            assert_eq!(fx.iter().filter(|e| matches!(e, Effect::EditConfig(Edit::Put(s, ..)) if s == "quota.names")).count(), 1, "{what:?}");
+            app
+        };
+        for what in [Do::Blur, Do::Save, Do::Close, Do::Open(Tab::Bar), Do::Find("thanh".into())] {
+            saves(what);
+        }
+        // Mở ô tên khác thì ô đó hiện tên của nó. Gạt công tắc thì cả hai việc cùng được ghi.
+        let app = saves(name_slot("codex/c"));
+        let s = app.settings.as_ref().unwrap();
+        assert_eq!((s.editing.clone(), s.text.as_str()), (Some(Slot::AccountName("codex/c".into())), ""));
+        let app = saves(Do::Part(intern("quota"), Part::Quota(Tool::Codex, intern("a"))));
+        assert_eq!(bar(&app), ["claude/main", "codex/b", "codex/c"]);
+
+        // Ô khác thì bấm ra ngoài vẫn để mở như trước.
+        let mut app = picking();
+        run(&mut app, Do::Open(Tab::Ai));
+        let slot = Slot::Text("quota".into(), "address".into());
+        run(&mut app, Do::Edit(Some(slot.clone())));
+        assert_eq!(run(&mut app, Do::Blur), []);
+        assert_eq!(app.settings.as_ref().unwrap().editing, Some(slot));
     }
 
     #[test]

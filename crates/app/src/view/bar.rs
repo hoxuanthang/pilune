@@ -693,8 +693,9 @@ fn cluster_quota(cx: &Cx) -> Node<Action> {
         let logo = row([tool_logo(q.tool, 12.0)]).size(22.0, 22.0).center();
         let number = if missing { "–".into() } else { format!("{week}%") };
         let mut kids = vec![stack([ring, logo]).size(22.0, 22.0)];
-        // Cùng một logo thì phải có tên mới biết là tài khoản nào.
-        if shown.iter().filter(|o| o.tool == q.tool).count() > 1
+        // Tên người dùng đặt thì luôn hiện. Cùng một logo thì phải có tên mới biết là tài khoản nào.
+        let named = monitor && pilune_core::monitor::own_name(&cx.app.config.quota, &id).is_some();
+        if (named || shown.iter().filter(|o| o.tool == q.tool).count() > 1)
             && let Some(name) = super::cards::monitored_name(cx, q)
         {
             kids.push(super::ellipsis(name, 13.0, 500).color(MUTED).max_w(64.0));

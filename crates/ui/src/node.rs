@@ -62,6 +62,9 @@ pub enum Gesture {
     DragEnd,
     Enter,
     Leave,
+    /// Ô gõ đang mở mà người dùng bấm ra ngoài hoặc sang cửa sổ khác. Bấm vào nút khác thì chỉ có việc của nút đó.
+    /// Ô có việc này được gõ ngay khi vừa hiện.
+    Blur,
 }
 
 /// Lớp đổi chỗ, đổi cỡ hay đổi nội dung thì chuyển động thế nào. Lò xo lấy ở mục 4.5 của bản thiết kế.

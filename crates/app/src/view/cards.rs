@@ -597,8 +597,7 @@ pub(crate) fn part_name(cx: &Cx, part: Part) -> String {
             let q = cx.app.quotas.iter().find(|q| q.tool == tool && q.account == account);
             // Tài khoản đã chọn mà trang đang không có thì gọi theo tên đã đặt, không thì theo mã.
             let absent = || {
-                let name = cx.app.config.quota.names.get(&part.key()).map(String::as_str);
-                name.filter(|s| !s.trim().is_empty()).or((!account.is_empty()).then_some(account))
+                monitor::own_name(&cx.app.config.quota, &part.key()).or((!account.is_empty()).then_some(account))
             };
             match q.map_or_else(absent, |q| monitored_name(cx, q)) {
                 Some(name) => format!("{} {name}", tool_name(tool)),

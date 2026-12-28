@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.106 (fork, 2026-12-28)
+
+- Every account in Settings > AI and GitHub > "Accounts on the bar" has a Rename button, including Claude and accounts that are off. Enter or a click elsewhere saves, Esc cancels, and a blank name brings back the default one. The bar, the card, the right-click menu and Settings change at once.
+- Names are saved in the existing `[quota.names]`. Comments, other names and other keys stay as they are. Names typed in Settings are cut at 40 characters.
+- A name you gave shows on the bar even when it is the only account of its tool there. Before, the bar showed names only with two or more accounts of the same tool.
+
 ## 0.1.105 (fork, 2026-12-28)
 
 - With the AI Usage Monitor page as the source, you choose which accounts are on the bar and in what order. Drag an account on the bar, or drag its row in Settings > AI and GitHub, where each account also has a switch. Right-clicking the cluster has the same switches. Clicking an account still opens the card. To drag the whole cluster, hold its edge or a gap between accounts.
