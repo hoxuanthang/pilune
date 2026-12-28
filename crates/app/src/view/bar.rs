@@ -27,6 +27,8 @@ const TRAY_ICON_MAX: f32 = 17.0;
 const MIN_APP_SLOTS: usize = 12;
 /// Nhóm `Sort` riêng của từng icon app (khác nhóm 0 của các cụm trên thanh).
 const APP_SORT_GROUP: u64 = 1;
+/// Nhóm `Sort` của các tài khoản AI, trên thanh và trong Cài đặt.
+pub(super) const ACCOUNT_SORT_GROUP: u64 = 5;
 
 /// Icon ngay dưới chuột to gấp bấy nhiêu lần.
 const ZOOM: f32 = 1.65;
@@ -167,6 +169,40 @@ fn fit_apps(cx: &Cx, pad: f32, total: usize, room: f32) -> usize {
     }
     let slots = ((room + 0.01 - 2.0 * pad) / slot_width(cx)).floor().max(0.0) as usize;
     slots.saturating_sub(2).min(total)
+}
+
+/// Bao nhiêu tài khoản AI người dùng tự chọn thì vừa thanh, để cụm bớt vài mục thay vì biến mất hoặc đẩy mất hàng app.
+/// Chưa tự chọn thì không cắt bớt.
+pub fn quota_limit(cx: &Cx, screen_w: f32, pill_w: f32) -> usize {
+    if !cx.app.picks_accounts() || cx.app.side_of(Cluster::Quota.id()).is_none() {
+        return usize::MAX;
+    }
+    let all = visible_quotas(cx).len();
+    if all < 2 {
+        return usize::MAX;
+    }
+    // Như hàng app: đổi bài hát không được làm số tài khoản nhảy theo. Chỉ khi chừa chỗ cho pill rộng nhất mà
+    // một tài khoản cũng không vừa thì mới tính theo bề rộng thật của pill.
+    let steady = if matches!(cx.app.pill, Pill::Media(_)) { pill_w.max(LYRIC_W) } else { pill_w };
+    let kept = apps_kept(cx, &cx.app.slots_on(cx.monitor));
+    // Cụm này có mặt không, hàng app có mặt không, và hàng app còn giữ được bao nhiêu ô phải giữ.
+    let fits = |n: usize, pill_w: f32| {
+        let cx = Cx { pointer: None, apps_cap: None, quota_cap: Some(n), ..*cx };
+        let cap = apps_limit(&cx, screen_w, pill_w);
+        let places = still(&Cx { apps_cap: Some(cap), ..cx }, screen_w, pill_w);
+        let has = |c| places.iter().any(|p| p.0 == c);
+        (has(Cluster::Quota), has(Cluster::Apps), cap.min(kept))
+    };
+    if fits(all, steady) == (true, true, kept) {
+        return usize::MAX;
+    }
+    for pill_w in [steady, pill_w] {
+        let least = fits(1, pill_w);
+        if least.0 {
+            return (2..=all).rev().find(|&n| fits(n, pill_w) == least).unwrap_or(1);
+        }
+    }
+    usize::MAX
 }
 
 /// Tính số ô app được hiện trên thanh từ chỗ còn lại. Cụm app giữ được 12 ô (và mọi app ghim)
@@ -336,6 +372,8 @@ fn bar_pill_w(cx: &Cx) -> f32 {
 ///
 /// `pill_w` là bề rộng đo được của [`super::pill`]. Ở dáng Notch, `pill_w` đã gồm hai vai cong 9 px.
 pub fn bar(cx: &Cx, screen_w: f32, pill_w: f32) -> Vec<(Cluster, RectF)> {
+    let quota = cx.quota_cap.unwrap_or_else(|| quota_limit(cx, screen_w, pill_w));
+    let cx = &Cx { quota_cap: Some(quota), ..*cx };
     let cap = cx.apps_cap.unwrap_or_else(|| apps_limit(cx, screen_w, pill_w));
     let cx = &Cx { apps_cap: Some(cap), ..*cx };
     // Cụm nào có mặt là do lúc icon đứng yên quyết định. Xét theo lúc phóng to thì hàng app vừa chạm chuột đã mất chỗ.
@@ -516,7 +554,7 @@ fn apps_pad(cx: &Cx) -> f32 {
 /// Giá trị cho [`Cx::pointer`] khi pill rộng `pill_w`.
 /// Kèm theo là độ phóng lớn nhất vừa với chỗ trống quanh hàng app.
 pub fn dock_pointer(cx: &Cx, screen_w: f32, pill_w: f32) -> Option<(f32, f32)> {
-    if cx.app.sorting.is_some() || cx.app.app_sorting.is_some() {
+    if cx.app.sorting.is_some() || cx.app.account_sorting.is_some() || cx.app.app_sorting.is_some() {
         return None;
     }
     let dock = cx.app.dock.filter(|d| d.monitor == cx.monitor)?;
@@ -617,6 +655,9 @@ fn visible_quotas<'a>(cx: &Cx<'a>) -> Vec<&'a Quota> {
     let shown: Vec<Part> = cx.app.bar_parts("quota").into_iter().filter(|p| p.1).map(|p| p.0).collect();
     let monitor = cx.app.from_monitor();
     let part = |q: &Quota| Part::Quota(q.tool, if monitor { intern(&q.account) } else { "" });
+    if cx.app.picks_accounts() {
+        return shown.iter().filter_map(|p| cx.app.quotas.iter().find(|q| part(q) == *p)).collect();
+    }
     cx.app.quotas.iter().filter(|q| shown.contains(&part(q))).collect()
 }
 
@@ -624,12 +665,17 @@ fn visible_quotas<'a>(cx: &Cx<'a>) -> Vec<&'a Quota> {
 fn cluster_quota(cx: &Cx) -> Node<Action> {
     const NEARLY: u8 = 90;
     let shown = visible_quotas(cx);
-    let items = shown.iter().enumerate().map(|(idx, &q)| {
+    let room = cx.quota_cap.unwrap_or(usize::MAX).clamp(1, shown.len().max(1));
+    let monitor = cx.app.from_monitor();
+    let open = || Action::Toggle(Place::Card(Card::Quota));
+    let items = shown.iter().take(room).enumerate().map(|(idx, &q)| {
+        // Các tài khoản đổi chỗ được cho nhau, nên khoá đi theo tài khoản chứ không theo vị trí.
+        let id = if monitor { pilune_core::monitor::key(q.tool, &q.account) } else { idx.to_string() };
         let find = |ok: fn(&QuotaKind) -> bool| q.windows.iter().find(|w| ok(&w.kind)).map(|w| w.used.min(100));
         // Thiếu kỳ nào thì vòng đó trống, không lấy số của kỳ khác hay nhóm khác thế vào.
         let week = find(|k| matches!(k, QuotaKind::Week)).or_else(|| find(|k| matches!(k, QuotaKind::Other(_))));
         // Trang Hạn mức AI không có số thì ghi là không có, không ghi 0%.
-        let missing = week.is_none() && cx.app.from_monitor();
+        let missing = week.is_none() && monitor;
         let week = week.unwrap_or(0);
         let five = find(|k| matches!(k, QuotaKind::FiveHours)).unwrap_or(0);
         let ring = shape(
@@ -643,23 +689,37 @@ fn cluster_quota(cx: &Cx) -> Node<Action> {
             Len::Px(22.0),
             Len::Px(22.0),
         )
-        .key(Key::at("quota-w", idx), Motion::Value);
+        .key(Key::at("quota-w", &id), Motion::Value);
         let logo = row([tool_logo(q.tool, 12.0)]).size(22.0, 22.0).center();
         let number = if missing { "–".into() } else { format!("{week}%") };
         let mut kids = vec![stack([ring, logo]).size(22.0, 22.0)];
-        // Cùng một logo thì phải có tên mới biết là tài khoản nào.
-        if shown.iter().filter(|o| o.tool == q.tool).count() > 1
+        // Tên người dùng đặt thì luôn hiện. Cùng một logo thì phải có tên mới biết là tài khoản nào.
+        let named = monitor && pilune_core::monitor::own_name(&cx.app.config.quota, &id).is_some();
+        if (named || shown.iter().filter(|o| o.tool == q.tool).count() > 1)
             && let Some(name) = super::cards::monitored_name(cx, q)
         {
             kids.push(super::ellipsis(name, 13.0, 500).color(MUTED).max_w(64.0));
         }
-        kids.push(digits(&format!("quota-d-{idx}"), &number, 14.5, 600, WHITE));
-        row(kids)
-            .gap(6.0)
-            .opacity(if q.state == QuotaState::Stale { 0.55 } else { 1.0 })
+        kids.push(digits(&format!("quota-d-{id}"), &number, 14.5, 600, WHITE));
+        let item = row(kids).gap(6.0).opacity(if q.state == QuotaState::Stale { 0.55 } else { 1.0 });
+        if !monitor || shown.len().min(room) < 2 {
+            return item;
+        }
+        // Cầm vào tài khoản thì kéo riêng nó, cầm vào lề hay khe giữa thì kéo cả cụm, như hàng app.
+        let carried = cx.app.account_sorting.as_ref().is_some_and(|s| s.key == id && s.bar == Some(cx.monitor));
+        let item = if carried { item.opacity(0.3) } else { item };
+        item.h(Len::Px(bar_h(cx)))
+            .key(Key::at("quota-a", &id), Motion::Slide)
+            .button(t!("Hạn mức AI", "AI usage"), open())
+            .sort_in(ACCOUNT_SORT_GROUP, settings::code(&id), Some(|id, step| {
+                Action::Settings(settings::Do::AccountSort { id, step, bar: true })
+            }))
     });
-    island(cx, row(items.collect::<Vec<_>>()).gap(12.0), PAD_X, 7.0)
-        .button(t!("Hạn mức AI", "AI usage"), Action::Toggle(Place::Card(Card::Quota)))
+    let mut items: Vec<_> = items.collect();
+    if shown.len() > room {
+        items.push(text(format!("+{}", shown.len() - room), 13.0, 600).color(MUTED));
+    }
+    island(cx, row(items).gap(12.0), PAD_X, 7.0).button(t!("Hạn mức AI", "AI usage"), open())
 }
 
 /// Ô hiện trên thanh, và ô không đủ chỗ. Ưu tiên giữ app đã ghim và nhóm, cắt app chưa ghim ở cuối trước.

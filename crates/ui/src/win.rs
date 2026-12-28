@@ -93,7 +93,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CS_DBLCLKS, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA,
     GetMessageW, GetSystemMetrics, GetWindowLongPtrW, HWND_MESSAGE, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_IBEAM,
     GetWindowRect, HTCAPTION, HTCLIENT, IsIconic, SM_REMOTESESSION, SW_MINIMIZE, SW_SHOWNORMAL, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE,
-    WM_NCACTIVATE, WM_NCCALCSIZE, WM_WINDOWPOSCHANGED, WS_CAPTION, WS_EX_APPWINDOW, WS_MINIMIZEBOX, WS_SYSMENU,
+    WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCLBUTTONDOWN, WM_WINDOWPOSCHANGED, WS_CAPTION, WS_EX_APPWINDOW, WS_MINIMIZEBOX, WS_SYSMENU,
     IsWindow, KillTimer, LoadCursorW, LoadIconW, SendMessageW, MA_NOACTIVATE, MSG, PostMessageW, RegisterClassExW,
     SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER, SetCursor,
     SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
@@ -3008,6 +3008,8 @@ struct WinState<A> {
     ghost: Option<GhostOverlay>,
     input_state: Option<InputFieldState>,
     input_overlay: Option<InputOverlay>,
+    /// `turn` của ô có [`Gesture::Blur`] đã được giành phím.
+    grabbed: Option<u32>,
     /// Số `turn` đã làm theo của từng nút cuộn.
     reveals: HashMap<Key, (u32, f32)>,
     thumbs: Thumbs,
@@ -3232,6 +3234,7 @@ impl<A: Clone + PartialEq + 'static> Win<A> {
                 active_press: None,
                 ghost: None,
                 input_state: None,
+                grabbed: None,
                 input_overlay: None,
                 reveals: HashMap::new(),
                 thumbs: Thumbs::default(),
@@ -3833,6 +3836,7 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
 
         // Đồng bộ lại trạng thái ô gõ nếu vẫn còn tồn tại.
         self.sync_input_after_frames(&mut st);
+        self.grab_input(&mut st);
         self.reveal_kids(&mut st);
         self.refresh_hover(&mut st);
         if st.active_press.as_ref().and_then(|p| p.sort.as_ref()).is_some_and(|s| s.last.is_some()) {
@@ -4565,6 +4569,42 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
         Some(Input::Do((live.typed)(value)))
     }
 
+    /// Rời ô đang gõ: báo nốt chữ còn chờ rồi tới việc [`Gesture::Blur`] của ô. Ô không có việc đó thì gõ tiếp như cũ.
+    fn blur(&self, st: &mut WinState<A>) -> Vec<Input<A>> {
+        let Some(a) = st.input_state.as_ref().and_then(|inp| {
+            let tr = TargetRef { frame_id: inp.frame_id, target_id: inp.target_id };
+            self.get_target(st, tr)?.gesture(Gesture::Blur).cloned()
+        }) else {
+            return vec![];
+        };
+        self.tell(st).into_iter().chain([Input::Do(a)]).collect()
+    }
+
+    /// Bấm ngay viền quanh chữ thì vẫn là bấm trong ô.
+    fn beside_input(st: &WinState<A>, x: f32, y: f32) -> bool {
+        st.input_state.as_ref().is_some_and(|i| {
+            let r = i.rect;
+            hit::rect_contains(RectF { x: r.x - 12.0, y: r.y - 8.0, w: r.w + 24.0, h: r.h + 16.0 }, x, y)
+        })
+    }
+
+    /// Ô có [`Gesture::Blur`] vừa mở thì nhận phím luôn, kể cả khi ô tìm đang giữ phím.
+    fn grab_input(&self, st: &mut WinState<A>) {
+        let new = st.frames.iter().find_map(|f| {
+            let t = f.hit.targets.iter().find(|t| t.is_input && t.gesture(Gesture::Blur).is_some())?;
+            let turn = t.input_live.as_ref().map_or(0, |l| l.turn);
+            Some((TargetRef { frame_id: f.id, target_id: t.id }, turn))
+        });
+        let turn = new.as_ref().map(|n| n.1);
+        if st.grabbed == turn {
+            return;
+        }
+        st.grabbed = turn;
+        if let Some((tr, _)) = new {
+            self.activate_input_target(st, tr, None);
+        }
+    }
+
     /// Cách báo của ô đang gõ, nếu ô đó báo từng thay đổi.
     fn live(&self, st: &WinState<A>) -> Option<Live<A>> {
         let inp = st.input_state.as_ref()?;
@@ -5002,13 +5042,21 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                     }
                 }
             }
+            let beside = Self::beside_input(&st, lx, ly);
             let Some((fid, target)) = found else {
+                if !beside {
+                    out.extend(self.blur(&mut st));
+                }
                 return out;
             };
             let tr = TargetRef {
                 frame_id: fid,
                 target_id: target.id,
             };
+            let same = st.input_state.as_ref().is_some_and(|i| i.frame_id == fid && i.target_id == target.id);
+            if !same && !beside && !target.is_clickable() {
+                out.extend(self.blur(&mut st));
+            }
 
             if target.is_input {
                 if st.input_state.is_some() { out.extend(self.tell(&mut st)); }
@@ -5018,6 +5066,8 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                     out.push(Input::WantKeys);
                 }
             } else {
+                // Bộ gõ vừa gửi chữ xong đã bấm nút: nút phải thấy đủ chữ.
+                out.extend(self.tell(&mut st));
                 // Bấm ra ngoài ô gõ -> rời trạng thái gõ nếu chuỗi rỗng. Ô tìm thì bấm đâu cũng gõ tiếp được.
                 if self.live(&st).is_none()
                     && let Some(inp) = st.input_state.as_ref()
@@ -5895,6 +5945,12 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                 });
                 Some(LRESULT(if grip { HTCAPTION } else { HTCLIENT } as isize))
             }
+            // Bấm thanh tiêu đề cũng là bấm ra ngoài ô. Kéo cửa sổ vẫn để Windows lo.
+            WM_NCLBUTTONDOWN => {
+                let left = self.state.try_borrow_mut().map(|mut st| self.blur(&mut st)).unwrap_or_default();
+                self.emit(left);
+                None
+            }
             WM_WINDOWPOSCHANGED => {
                 // Đang tự đặt chỗ thì trạng thái đã đúng rồi, và đang bị mượn nên bỏ qua.
                 let mut r = RECT::default();
@@ -6082,6 +6138,10 @@ impl<A: Clone + PartialEq + 'static> WinInner<A> {
                 let active = (wparam.0 & 0xffff) as u32;
                 if self.framed && active != WA_INACTIVE {
                     self.emit(vec![Input::Activated]);
+                }
+                if active == WA_INACTIVE {
+                    let left = self.state.try_borrow_mut().map(|mut st| self.blur(&mut st)).unwrap_or_default();
+                    self.emit(left);
                 }
                 if self.takes_keys.get() && active == WA_INACTIVE {
                     let visible = self.state.try_borrow().is_ok_and(|s| s.visible);
@@ -8084,6 +8144,62 @@ mod tests {
         pasted.extend(tab(true));
         assert_eq!(pasted, [Input::Do("abcd efgh".into())]);
         assert!(!win.inner.state.borrow().input_state.as_ref().unwrap().secret);
+    }
+
+    #[test]
+    fn leaving_a_blur_field_reports_the_last_letters_then_blurs() {
+        let ui = Ui::new().unwrap();
+        let win: Win<String> = Win::new(&ui, true, |_| {}).unwrap();
+        win.origin(0, 0, 1.0);
+        let input = |key: &str, value: &str, turn| {
+            Node::new(Kind::Input {
+                hint: String::new(),
+                style: TextStyle::new(14.0, 500),
+                make: |s| format!("enter {s}"),
+                live: Some(Live { value: value.into(), turn, typed: |s| s, nav: |_| None }),
+                secret: false,
+            })
+            .size(200.0, 20.0)
+            .key(Key::of(key), Motion::Slide)
+        };
+        let show = |name: Option<u32>| {
+            let row = |n: Node<String>| col([n]).size(240.0, 50.0);
+            let button = crate::node::row::<String>([]).size(200.0, 30.0).button("Thôi", "cancel".into());
+            let mut kids = vec![row(input("find", "", 0))];
+            kids.extend(name.map(|turn| row(input("name", "Phụ", turn).on(Gesture::Blur, "blur".into()))));
+            kids.push(row(button));
+            win.set(vec![at_origin(col(kids).size(240.0, 300.0), 240.0, 300.0)]);
+        };
+        let focus = || win.inner.state.borrow().input_state.as_ref().and_then(|i| i.layer_key);
+        let say = |s: &str| Input::Do(s.to_string());
+
+        // Ô tìm đang giữ phím thì ô tên vừa mở vẫn được gõ ngay.
+        show(None);
+        win.inner.autofocus_input(&mut win.inner.state.borrow_mut());
+        assert_eq!(focus(), Some(Key::of("find")));
+        assert_eq!(win.inner.handle_lbutton_down(100, 250), [], "ô tìm thì bấm đâu cũng gõ tiếp");
+        show(Some(1));
+        assert_eq!(focus(), Some(Key::of("name")));
+
+        // Bấm trong ô hay sát viền thì gõ tiếp. Bấm chỗ trống thì báo nốt chữ đang soạn rồi mới rời ô.
+        assert_eq!(win.inner.handle_lbutton_down(100, 60), []);
+        assert_eq!(win.inner.handle_lbutton_down(100, 74), []);
+        let compose = |s: &str| win.inner.state.borrow_mut().input_state.as_mut().unwrap().comp = s.into();
+        win.inner.handle_key_down_inner(VK_END.0, false, false);
+        compose(" ấ");
+        assert_eq!(win.inner.handle_lbutton_down(100, 250), [say("Phụ ấ"), say("blur")]);
+
+        // Bấm nút thì chỉ có việc của nút, nhưng chữ cuối vẫn được báo trước.
+        compose(" ấy");
+        assert_eq!(win.inner.handle_lbutton_down(100, 110), [say("Phụ ấy")]);
+
+        // Sang ô khác cũng là rời ô. Vẽ lại cùng một lượt thì không giành phím về nữa.
+        assert_eq!(win.inner.handle_lbutton_down(100, 10), [say("blur")]);
+        assert_eq!(focus(), Some(Key::of("find")));
+        show(Some(1));
+        assert_eq!(focus(), Some(Key::of("find")));
+        show(Some(2));
+        assert_eq!(focus(), Some(Key::of("name")));
     }
 
     #[test]

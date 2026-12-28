@@ -595,7 +595,11 @@ pub(crate) fn part_name(cx: &Cx, part: Part) -> String {
         Part::Machine(_) => "CPU".into(),
         Part::Quota(tool, account) => {
             let q = cx.app.quotas.iter().find(|q| q.tool == tool && q.account == account);
-            match q.and_then(|q| monitored_name(cx, q)) {
+            // Tài khoản đã chọn mà trang đang không có thì gọi theo tên đã đặt, không thì theo mã.
+            let absent = || {
+                monitor::own_name(&cx.app.config.quota, &part.key()).or((!account.is_empty()).then_some(account))
+            };
+            match q.map_or_else(absent, |q| monitored_name(cx, q)) {
                 Some(name) => format!("{} {name}", tool_name(tool)),
                 None => tool_name(tool).into(),
             }
@@ -1607,6 +1611,9 @@ pub fn menu(cx: &Cx, m: &Menu) -> Node<Action> {
                 kids.extend(parts.into_iter().map(|(part, on)| {
                     toggle(&part_name(cx, part), on, set(settings::Do::Part(id, part)))
                 }));
+                if *id == "quota" && cx.app.from_monitor() {
+                    kids.push(item(t!("Sắp xếp tài khoản", "Arrange accounts"), Some("f-options"), set(settings::Do::Open(settings::Tab::Ai))));
+                }
                 kids.push(rule());
             }
             // Cụm trạng thái không bỏ khỏi thanh được: đang ở chỗ khác thì có dòng Về góc phải.

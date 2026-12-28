@@ -4106,7 +4106,7 @@ struct QuietBatch {
 impl QuietBatch {
     fn idle(app: &App) -> bool {
         app.open.is_none() && app.settings.is_none() && app.taskmgr.is_none() && app.switch.is_none()
-            && app.sorting.is_none() && app.app_sorting.is_none() && app.dock.is_none() && !app.away
+            && app.sorting.is_none() && app.account_sorting.is_none() && app.app_sorting.is_none() && app.dock.is_none() && !app.away
             && matches!(app.pill, Pill::Date | Pill::Media(_))
     }
 

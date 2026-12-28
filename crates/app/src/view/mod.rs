@@ -32,7 +32,7 @@ use pilune_ui::Ink;
 use pilune_ui::node::{Key, Kind, Len, Motion, Node, icon, pic, row, text};
 
 pub(crate) use bar::{bar_wheel, dock_height};
-pub use bar::{ARROW, Cluster, DOCK_H, apps_limit, bar, cluster, dock_pointer, lyric_room, movable, notch_bar, tray_key};
+pub use bar::{ARROW, Cluster, DOCK_H, apps_limit, bar, cluster, dock_pointer, lyric_room, movable, notch_bar, quota_limit, tray_key};
 pub use cards::{card, menu, quotas};
 pub use control::control;
 pub use panel::{PANEL_RAD, PANEL_W, panel};
@@ -56,6 +56,8 @@ pub struct Cx<'a> {
     pub lyric_room: f32,
     /// Số ô app tối đa trên thanh cho bề rộng hiện tại; `None` thì tự tính từ bề rộng màn hình.
     pub apps_cap: Option<usize>,
+    /// Số tài khoản AI tối đa trên thanh, xem [`quota_limit`]; `None` là hiện hết.
+    pub quota_cap: Option<usize>,
     pub preview_width: Option<f32>,
     /// Phần đang vẽ nằm ở mép dưới màn hình. Mặc định là mép của thanh, xem [`Cx::for_pill`].
     pub below: bool,
@@ -76,7 +78,7 @@ static FALLBACK_THEME: Theme = Theme {
 
 impl<'a> Cx<'a> {
     pub fn new(app: &'a App, monitor: MonitorId, ink: &'a Ink) -> Self {
-        Self { app, monitor, ink, wave: [1.0; 4], pointer: None, zoom: f32::INFINITY, lyric_room: LYRIC_W, apps_cap: None, preview_width: None, below: app.config.bar_below(), art: None }
+        Self { app, monitor, ink, wave: [1.0; 4], pointer: None, zoom: f32::INFINITY, lyric_room: LYRIC_W, apps_cap: None, quota_cap: None, preview_width: None, below: app.config.bar_below(), art: None }
     }
 
     pub fn bar_gap(&self) -> f32 {

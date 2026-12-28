@@ -799,6 +799,10 @@ fn typing(cx: &Cx, s: &Settings, hint: &str, secret: bool) -> N {
 }
 
 fn typing_with(cx: &Cx, s: &Settings, hint: &str, secret: bool, save_label: &str) -> N {
+    typing_in(cx, s, hint, secret, save_label, |field| field)
+}
+
+fn typing_in(cx: &Cx, s: &Settings, hint: &str, secret: bool, save_label: &str, dress: fn(N) -> N) -> N {
     let field = Node::new(Kind::Input {
         hint: hint.into(),
         style: TextStyle::new(14.0, 500),
@@ -808,7 +812,7 @@ fn typing_with(cx: &Cx, s: &Settings, hint: &str, secret: bool, save_label: &str
     })
     .grow()
     .key(Key::of("settings-field"), Motion::Slide);
-    let field = row([field]).h(Len::Px(34.0)).pad(11.0, 0.0, 11.0, 0.0).bg(BLACK.alpha(0.35)).radius(10.0).grow();
+    let field = row([dress(field)]).h(Len::Px(34.0)).pad(11.0, 0.0, 11.0, 0.0).bg(BLACK.alpha(0.35)).radius(10.0).grow();
     let save = row([text(save_label, 13.0, 600).color(BLACK)])
         .h(Len::Px(30.0))
         .pad(13.0, 0.0, 13.0, 0.0)
@@ -3762,11 +3766,35 @@ fn ai(cx: &Cx, s: &Settings) -> Vec<N> {
     out.push(group(t!("Hạn mức AI", "AI usage"), quota));
     let accounts = if monitor { cx.app.bar_parts("quota") } else { vec![] };
     if !accounts.is_empty() {
+        let several = accounts.iter().filter(|p| p.1).count() > 1;
         let rows = accounts.into_iter().map(|(part, on)| {
             let name = super::cards::part_name(cx, part);
-            setting(&name, "", onoff(cx, &name, on, act(Do::Part("quota", part))))
+            let key = part.key();
+            // Dòng đang đổi tên chỉ còn ô gõ: không công tắc, không kéo được.
+            if s.editing.as_ref() == Some(&Slot::AccountName(key.clone())) {
+                let hint = tf!("Để trống để dùng tên mặc định ({key})", "Blank for the default name ({key})");
+                return typing_in(cx, s, &hint, false, t!("Lưu", "Save"), |field| field.on(Gesture::Blur, act(Do::Blur)));
+            }
+            let rename = small_button(t!("Đổi tên", "Rename"), act(Do::Edit(Some(Slot::AccountName(key.clone())))));
+            let sub = if cx.app.account_on_page(&key) { "" } else { t!("Trang đang không có, vẫn giữ chỗ", "Not on the page now, keeps its place") };
+            let switch = onoff(cx, &name, on, act(Do::Part("quota", part)));
+            if !on || !several {
+                return setting(&name, sub, row([rename, switch]).gap(10.0).align(Align::Center)).key(Key::at("ai-account", &key), Motion::Slide);
+            }
+            let carried = cx.app.account_sorting.as_ref().is_some_and(|x| x.key == key);
+            let grip = icon("f-re-order-dots-vertical", 16.0).color(MUTED);
+            setting(&name, sub, row([rename, grip, switch]).gap(10.0).align(Align::Center))
+                .radius(11.0)
+                .hover(HOVER)
+                .opacity(if carried { 0.3 } else { 1.0 })
+                .key(Key::at("ai-account", &key), Motion::Slide)
+                .sort_in(super::bar::ACCOUNT_SORT_GROUP, settings::code(&key), Some(|id, step| act(Do::AccountSort { id, step, bar: false })))
         });
         out.push(group(t!("Tài khoản hiện trên thanh", "Accounts on the bar"), rows.collect()));
+        out.push(note(t!(
+            "Kéo dòng đang bật để đổi thứ tự, hoặc kéo ngay trên thanh. Thanh hết chỗ thì các tài khoản cuối gộp thành +số. Sau khi bạn tự chọn, tài khoản mới sẽ ẩn cho tới khi được bật. Thẻ hạn mức luôn có đủ mọi tài khoản. Khi đổi tên: Enter hoặc bấm ra ngoài để lưu, Esc để bỏ, để trống để về tên mặc định.",
+            "Drag a row that is on to reorder, or drag on the bar itself. When the bar is full, the last accounts become +number. Once you choose, new accounts stay off until you turn them on. The usage card always lists every account. When renaming: Enter or a click elsewhere saves, Esc cancels, blank brings back the default name."
+        )).pad(4.0, 0.0, 4.0, 20.0));
     }
     if monitor && pilune_core::monitor::address(&c.quota.address).is_none() {
         out.push(note(t!("Địa chỉ phải nằm trên máy này, ví dụ http://127.0.0.1:18765.", "The address must be on this PC, e.g. http://127.0.0.1:18765.")));

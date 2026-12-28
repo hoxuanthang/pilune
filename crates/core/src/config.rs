@@ -377,6 +377,9 @@ pub struct QuotaBar {
     /// Công cụ AI nào hiện trên cụm Hạn mức, theo [`crate::data::Tool::key`]. Trống là hai mục đầu tiên.
     /// Với trang Hạn mức AI thì chọn được từng tài khoản, theo [`crate::monitor::key`].
     pub show: Vec<String>,
+    /// Tài khoản của trang Hạn mức AI hiện trên thanh, đúng thứ tự này, theo [`crate::monitor::key`]. Có mục nào thì
+    /// thay cho `show`: tài khoản không ghi ở đây là ẩn, tài khoản đang vắng mặt trên trang vẫn giữ chỗ.
+    pub accounts: Vec<String>,
     /// Nhóm của trang Hạn mức AI không hiện ở đâu cả, dạng `công cụ/nhóm`.
     pub hidden: Vec<String>,
     /// Tên tài khoản của trang Hạn mức AI, theo [`crate::monitor::key`].
@@ -389,6 +392,7 @@ impl Default for QuotaBar {
             source: QuotaFrom::Tools,
             address: crate::monitor::DEFAULT_ADDRESS.into(),
             show: vec![],
+            accounts: vec![],
             hidden: vec![],
             names: BTreeMap::new(),
         }
@@ -1465,6 +1469,9 @@ address = \"http://127.0.0.1:18765\"
 # AIs on the Quota cluster: \"claude\", \"codex\", \"antigravity\", \"opencode\". Empty shows the first two.
 # With \"monitor\", \"codex/<account>\" picks a single account.
 show = []
+# With \"monitor\": accounts on the bar, in this order, for example [\"claude/main\", \"codex/work\"].
+# Once it lists any, it replaces show, and new accounts stay off the bar until you add them.
+accounts = []
 # With \"monitor\": limits to leave out, for example \"antigravity/3p-weekly\".
 hidden = []
 
@@ -2037,8 +2044,9 @@ pub fn export_portable(text: &str) -> Result<ExportReport, String> {
         if let Some(show) = t.get_mut("show").and_then(|i| i.as_array_mut()) {
             show.retain(|v| v.as_str().is_none_or(|s| !s.contains('/')));
         }
-        if names || t.get("show").and_then(|i| i.as_array()).map_or(0, |a| a.len()) != before {
-            stripped.push(crate::t!("tài khoản AI ([quota].names, show)", "AI accounts ([quota].names, show)").into());
+        let accounts = t.remove("accounts").is_some_and(|i| i.as_array().is_some_and(|a| !a.is_empty()));
+        if names || accounts || t.get("show").and_then(|i| i.as_array()).map_or(0, |a| a.len()) != before {
+            stripped.push(crate::t!("tài khoản AI ([quota].names, show, accounts)", "AI accounts ([quota].names, show, accounts)").into());
         }
     }
 
@@ -2200,6 +2208,61 @@ mod tests {
         assert!(!report.toml.contains("codex/a") && !report.toml.contains("Work"), "{}", report.toml);
         assert_eq!(parse(&report.toml).unwrap().quota.show, ["claude"]);
         assert_eq!(report.stripped.len(), 1);
+    }
+
+    #[test]
+    fn accounts_on_the_bar_are_written_without_touching_the_rest() {
+        assert!(parse("[quota]\nshow = [\"codex\"]").unwrap().quota.accounts.is_empty(), "cấu hình cũ không có khoá này");
+        let src = "# Của tôi\n[quota] # hạn mức\nsource = \"monitor\"\n# giữ lại\nshow = [\"claude\", \"codex\"] # cũ\n\n\
+                   [quota.names]\n# tên riêng\n\"codex/a\" = \"Mẫu\"\n\n[bar]\ngap = 7 # hẹp\n";
+        let put = |text: &str, list: &[&str]| {
+            let list = list.iter().map(|s| s.to_string()).collect();
+            edit(text, &Edit::Put("quota".into(), "accounts".into(), Value::List(list))).unwrap()
+        };
+        let once = put(src, &["codex/a", "claude/x"]);
+        assert_eq!(parse(&once).unwrap().quota.accounts, ["codex/a", "claude/x"]);
+        for line in src.lines() {
+            assert!(once.lines().any(|l| l == line), "mất dòng '{line}':\n{once}");
+        }
+        let twice = put(&once.replace("\"claude/x\"]", "\"claude/x\"] # tự chọn"), &["claude/x", "codex/a"]);
+        let c = parse(&twice).unwrap();
+        assert_eq!(c.quota.accounts, ["claude/x", "codex/a"]);
+        assert_eq!((c.quota.show.len(), c.quota.names["codex/a"].as_str(), c.bar.gap), (2, "Mẫu", 7));
+        assert!(twice.contains("# tự chọn") && twice.contains("# tên riêng"), "{twice}");
+
+        let report = export_portable(&twice).unwrap();
+        assert!(!report.toml.contains("claude/x") && !report.toml.contains("codex/a"), "{}", report.toml);
+        assert_eq!(report.stripped.len(), 1);
+    }
+
+    #[test]
+    fn account_names_are_written_without_touching_the_rest() {
+        let put = |text: &str, key: &str, name: &str| {
+            edit(text, &Edit::Put("quota.names".into(), key.into(), Value::Text(name.into()))).unwrap()
+        };
+        let src = "# Của tôi\n[quota] # hạn mức\nsource = \"monitor\"\naccounts = [\"codex/live\"] # thứ tự\n\n\
+                   [quota.names] # tên\n# tài khoản chính\n\"codex/live\" = \"Thắng\" # đừng đổi\n\"codex/phu\" = \"Phụ\"\n\
+                   \"codex/team\" = \"Team\"\n\"antigravity/agy1\" = \"Chính\"\n\"antigravity/agy2\" = \"Phụ\"\n\n[bar]\ngap = 7 # hẹp\n";
+        let odd = "Nhà \"A\" 'B' \\ # [x] = ế";
+        let once = put(src, "claude/main", odd);
+        for line in src.lines() {
+            assert!(once.lines().any(|l| l == line), "mất dòng '{line}':\n{once}");
+        }
+        let c = parse(&once).unwrap();
+        assert_eq!((c.quota.names.len(), c.quota.names["claude/main"].as_str(), c.bar.gap), (6, odd, 7));
+
+        // Đổi rồi xoá tên: chú thích còn nguyên, tên khác không đổi, tên trống coi như chưa đặt.
+        let cleared = put(&put(&once, "codex/live", "Mới"), "codex/live", "");
+        assert_eq!(cleared, once.replace("\"Thắng\"", "\"\""));
+        let q = parse(&cleared).unwrap().quota;
+        assert_eq!(crate::monitor::own_name(&q, "codex/live"), None);
+        assert_eq!(crate::monitor::own_name(&q, "antigravity/agy1"), Some("Chính"));
+
+        // File chưa có mục này, có mục trống, hoặc trống hẳn.
+        for text in ["", "[quota]\nsource = \"monitor\"\n\n[bar]\ngap = 7\n", DEFAULT] {
+            let q = parse(&put(text, "claude/main", "Tên ế")).unwrap().quota;
+            assert_eq!(q.names.into_iter().collect::<Vec<_>>(), [("claude/main".to_string(), "Tên ế".to_string())]);
+        }
     }
 
     #[test]

@@ -55,7 +55,7 @@ impl App {
     }
 
     pub(crate) fn on_dock(&mut self, now: Ms, monitor: MonitorId, action: Action) {
-        if self.sorting.is_some() || self.app_sorting.is_some() || self.group_sorting.is_some() {
+        if self.sorting.is_some() || self.account_sorting.is_some() || self.app_sorting.is_some() || self.group_sorting.is_some() {
             return;
         }
         match action {

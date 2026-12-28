@@ -212,6 +212,7 @@ pub fn bar(cx: &Cx, screen_w: f32) -> (Vec<Frame<Action>>, Vec<(Cluster, RectF)>
         Some(Place::Start) => view::start_width(cx),
         _ => layout(cx.ink, &view::pill(cx), screen_w, 100.0).rect.w,
     };
+    let cx = &Cx { quota_cap: Some(view::quota_limit(cx, screen_w, pill_w)), ..*cx };
     let cap = view::apps_limit(cx, screen_w, pill_w);
     let sized = Cx { apps_cap: Some(cap), ..*cx };
     let dock = view::dock_pointer(&sized, screen_w, pill_w);

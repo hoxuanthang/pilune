@@ -243,7 +243,188 @@ fn the_bar_names_accounts_of_one_tool_and_never_invents_a_zero() {
     let bar = |app: &App| words(&view::cluster(&Cx::new(app, 0, &ink), view::Cluster::Quota)).concat();
     assert_eq!(bar(&app), "Mẫu44%b–66%");
     app.config.quota.show = vec!["codex/a".into()];
-    assert_eq!(bar(&app), "44%");
+    assert_eq!(bar(&app), "Mẫu44%", "tên tự đặt thì luôn hiện");
+    app.config.quota.show = vec!["codex/b".into()];
+    assert_eq!(bar(&app), "–", "chưa đặt tên và chỉ có một tài khoản thì không ghi mã");
+}
+
+#[test]
+fn picked_accounts_follow_the_users_order_and_stay_in_the_card() {
+    let ink = Ink::new().unwrap();
+    let mut app = monitored(&ink);
+    let before = all(&view::card(&Cx::new(&app, 0, &ink), &Card::Quota));
+    let bar = |app: &App| words(&view::cluster(&Cx::new(app, 0, &ink), view::Cluster::Quota)).concat();
+    app.config.quota.accounts = ["antigravity/b", "codex/gone", "codex/a", "claude/a"].map(String::from).into();
+    assert_eq!(bar(&app), "66%Mẫu44%33%", "đúng thứ tự, bỏ qua tài khoản trang không có");
+    assert_eq!(all(&view::card(&Cx::new(&app, 0, &ink), &Card::Quota)), before, "thẻ vẫn đủ mọi tài khoản");
+
+    // Mỗi tài khoản kéo được, bấm vẫn mở thẻ. Còn một tài khoản thì kéo cả cụm như trước.
+    fn accounts(n: &Node<Action>) -> usize {
+        let open = Action::Toggle(pilune_core::msg::Place::Card(Card::Quota));
+        let own = usize::from(n.sort.as_ref().is_some_and(|s| s.group != 0) && n.on.iter().any(|(_, a)| *a == open));
+        match &n.kind {
+            Kind::Row(k) | Kind::Col(k) | Kind::Stack(k) => own + k.iter().map(accounts).sum::<usize>(),
+            _ => own,
+        }
+    }
+    let count = |app: &App| accounts(&view::cluster(&Cx::new(app, 0, &ink), view::Cluster::Quota));
+    assert_eq!(count(&app), 3);
+    app.config.quota.accounts.truncate(1);
+    assert_eq!(count(&app), 0);
+    app.config.quota.source = QuotaFrom::Tools;
+    assert_eq!(count(&app), 0);
+}
+
+#[test]
+fn too_many_picked_accounts_are_cut_instead_of_covering_other_clusters() {
+    use pilune::frames;
+    use pilune_core::config::PillEdge;
+    use pilune_ui::node::Key;
+    let ink = Ink::new().unwrap();
+    let mut app = monitored(&ink);
+    app.open = None;
+    let mut list = app.monitor.accounts.clone();
+    for i in 0..6 {
+        list.push(Account { account: format!("account-{i}"), ..list[1].clone() });
+    }
+    app.on(0, Msg::Event(Event::Monitor(Update::Accounts(list))));
+    app.config.quota.accounts = app.quotas.iter().map(|q| pilune_core::monitor::key(q.tool, &q.account)).collect();
+    assert_eq!(app.config.quota.accounts.len(), 11);
+    let sides = [(vec!["machine", "quota"], vec!["apps"]), (vec!["machine"], vec!["quota", "apps"]), (vec!["machine"], vec!["apps", "quota"])];
+    for edge in [PillEdge::Bar, PillEdge::Bottom] {
+        for (left, right) in &sides {
+            app.config.pill.edge = edge;
+            app.config.bar.left = left.iter().map(|s| s.to_string()).collect();
+            app.config.bar.right = right.iter().map(|s| s.to_string()).collect();
+            for w in [1280.0, 1536.0, 1920.0, 3840.0] {
+                app.monitors[0].rect.w = w as i32;
+                let tag = format!("{edge:?} {left:?} {right:?} {w}");
+                let (shown, places) = frames::bar(&Cx::new(&app, 0, &ink), w);
+                for two in places.windows(2) {
+                    assert!(two[1].1.x >= two[0].1.x + two[0].1.w, "{tag}: đè nhau {places:?}");
+                }
+                let last = places.last().unwrap().1;
+                assert!(places[0].1.x >= 0.0 && last.x + last.w <= w, "{tag}: tràn màn hình");
+                let Some(quota) = shown.iter().find(|f| f.id == Key::at("cluster", "quota")) else {
+                    // Chỉ được vắng khi một tài khoản cũng không vừa.
+                    let mut one = Cx::new(&app, 0, &ink);
+                    one.quota_cap = Some(1);
+                    let pill_w = layout(&ink, &view::pill(&one), w, 100.0).rect.w;
+                    let pill_w = if one.apart() { 0.0 } else { pill_w };
+                    assert!(!view::bar(&one, w, pill_w).iter().any(|p| p.0 == view::Cluster::Quota), "{tag}: cụm biến mất");
+                    continue;
+                };
+                let text = words(&quota.content).concat();
+                assert!(layout(&ink, &quota.content, w, 100.0).rect.w <= quota.rect.w + 0.01, "{tag}: chữ tràn cụm");
+                if w == 1280.0 {
+                    assert!(text.contains('+'), "{tag}: phải gộp bớt: {text}");
+                }
+            }
+        }
+    }
+    // Đặt cạnh pill ở màn hình 1280 thì cụm vẫn còn.
+    app.config.pill.edge = PillEdge::Bar;
+    app.config.bar.left = vec!["quota".into()];
+    app.config.bar.right = vec!["apps".into()];
+    app.monitors[0].rect.w = 1280;
+    let places = frames::bar(&Cx::new(&app, 0, &ink), 1280.0).1;
+    assert!(places.iter().any(|p| p.0 == view::Cluster::Quota) && places.iter().any(|p| p.0 == view::Cluster::Apps), "{places:?}");
+}
+
+#[test]
+fn settings_list_every_account_and_only_shown_ones_can_be_dragged() {
+    use pilune_core::settings::{Do, Tab as Page};
+    let ink = Ink::new().unwrap();
+    let mut app = monitored(&ink);
+    app.config.quota.accounts = ["codex/b", "codex/gone", "codex/a"].map(String::from).into();
+    app.on(10, Msg::Do(0, Action::Settings(Do::Open(Page::Ai))));
+    fn dragged(n: &Node<Action>, out: &mut Vec<String>) {
+        if n.sort.is_some() {
+            out.push(words(n).concat());
+        } else if let Kind::Row(k) | Kind::Col(k) | Kind::Stack(k) = &n.kind {
+            k.iter().for_each(|n| dragged(n, out));
+        }
+    }
+    let node = view::settings::settings(&Cx::new(&app, 0, &ink), app.settings.as_ref().unwrap());
+    let mut rows = vec![];
+    dragged(&node, &mut rows);
+    assert_eq!(rows, ["Codex bĐổi tên", "Codex goneTrang đang không có, vẫn giữ chỗĐổi tên", "Codex MẫuĐổi tên"]);
+    let text = all(&node);
+    for want in ["Tài khoản hiện trên thanh", "Antigravity a", "Antigravity b", "|Claude|"] {
+        assert!(text.contains(want), "thiếu '{want}': {text}");
+    }
+}
+
+#[test]
+fn a_renamed_account_changes_everywhere_at_once() {
+    use pilune_core::settings::{Do, Slot, Tab as Page};
+    use pilune_ui::node::Gesture;
+    let ink = Ink::new().unwrap();
+    let mut app = monitored(&ink);
+    app.config.quota.accounts = ["claude/a", "codex/a", "codex/b"].map(String::from).into();
+    let run = |app: &mut App, what: Do| {
+        app.on(app.now + 1, Msg::Do(0, Action::Settings(what)));
+    };
+    let settings = |app: &App| view::settings::settings(&Cx::new(app, 0, &ink), app.settings.as_ref().unwrap());
+    let bar = |app: &App| words(&view::cluster(&Cx::new(app, 0, &ink), view::Cluster::Quota)).concat();
+    fn actions(n: &Node<Action>, out: &mut Vec<Action>) {
+        out.extend(n.on.iter().map(|(_, a)| a.clone()));
+        if let Kind::Row(k) | Kind::Col(k) | Kind::Stack(k) = &n.kind {
+            k.iter().for_each(|n| actions(n, out));
+        }
+    }
+    fn sorts(n: &Node<Action>) -> usize {
+        let (Kind::Row(k) | Kind::Col(k) | Kind::Stack(k)) = &n.kind else { return 0 };
+        usize::from(n.sort.is_some()) + k.iter().map(sorts).sum::<usize>()
+    }
+    let edit = |key: &str| Do::Edit(Some(Slot::AccountName(key.into())));
+    run(&mut app, Do::Open(Page::Ai));
+    assert_eq!(bar(&app), "33%Mẫu44%b–");
+
+    // Tài khoản nào cũng có nút đổi tên, kể cả Claude và tài khoản đang tắt.
+    let mut before = vec![];
+    actions(&settings(&app), &mut before);
+    for key in ["claude/a", "codex/a", "codex/b", "antigravity/a", "antigravity/b"] {
+        assert!(before.contains(&Action::Settings(edit(key))), "{key} không đổi tên được");
+    }
+    let switches = |list: &[Action]| list.iter().filter(|a| matches!(a, Action::Settings(Do::Part("quota", _)))).count();
+    assert_eq!((switches(&before), sorts(&settings(&app))), (5, 3));
+
+    // Dòng đang gõ chỉ còn ô nhập, không có công tắc và không kéo được.
+    run(&mut app, edit("claude/a"));
+    let node = settings(&app);
+    let mut typing = vec![];
+    actions(&node, &mut typing);
+    assert_eq!((switches(&typing), sorts(&node)), (4, 2));
+    assert!(typing.contains(&Action::Settings(Do::Blur)));
+    fn field(n: &Node<Action>) -> bool {
+        match &n.kind {
+            Kind::Input { .. } => n.on.iter().any(|(g, _)| *g == Gesture::Blur) && n.sort.is_none(),
+            Kind::Row(k) | Kind::Col(k) | Kind::Stack(k) => k.iter().any(field),
+            _ => false,
+        }
+    }
+    assert!(field(&node));
+
+    let name = "Thắng \"chính\" 'nhà'";
+    run(&mut app, Do::Typing(name.into()));
+    run(&mut app, Do::Blur);
+    assert_eq!(bar(&app), format!("{name}33%Mẫu44%b–"));
+    let cx = Cx::new(&app, 0, &ink);
+    assert!(all(&view::card(&cx, &Card::Quota)).contains(&format!("|{name}|")));
+    assert!(all(&settings(&app)).contains(&format!("Claude {name}|")));
+    let menu = Menu::Cluster("quota");
+    assert!(all(&view::menu(&cx, &menu)).contains(&format!("Claude {name}")));
+
+    // Tên dài nhất vẫn không làm cụm rộng quá, và để trống thì về như cũ.
+    let width = |app: &App| layout(&ink, &view::cluster(&Cx::new(app, 0, &ink), view::Cluster::Quota), 2000.0, 60.0).rect.w;
+    let short = width(&app);
+    run(&mut app, edit("claude/a"));
+    run(&mut app, Do::Typed("ế".repeat(300)));
+    assert!(width(&app) <= short + 64.0, "{} so với {short}", width(&app));
+    run(&mut app, edit("claude/a"));
+    run(&mut app, Do::Typed(String::new()));
+    assert_eq!(bar(&app), "33%Mẫu44%b–");
 }
 
 #[test]
