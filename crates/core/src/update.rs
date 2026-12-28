@@ -2,8 +2,9 @@
 
 use crate::{t, tf};
 
-pub const LATEST: &str = "https://api.github.com/repos/JunnDung/pilune/releases/latest";
-const DOWNLOADS: &str = "https://github.com/JunnDung/pilune/releases/download/";
+pub const LATEST: &str = "https://api.github.com/repos/hoxuanthang/pilune/releases/latest";
+/// Nơi duy nhất được tải bộ cài. Bộ cài đang chờ cũng phải ghi đúng nguồn này mới được chạy.
+pub const DOWNLOADS: &str = "https://github.com/hoxuanthang/pilune/releases/download/";
 const ASSET: &str = "Pilune-Setup.exe";
 /// Bộ cài hiện khoảng 26 MB. Lớn hơn mức này là có gì đó sai.
 const MAX_SIZE: u64 = 200 << 20;
@@ -97,6 +98,12 @@ mod tests {
     }
 
     #[test]
+    fn updates_come_from_the_fork() {
+        assert_eq!(LATEST, "https://api.github.com/repos/hoxuanthang/pilune/releases/latest");
+        assert_eq!(DOWNLOADS, "https://github.com/hoxuanthang/pilune/releases/download/");
+    }
+
+    #[test]
     fn only_a_checked_installer_from_this_repo_is_accepted() {
         let sha = "ab".repeat(32);
         let reply = |tag: &str, name: &str, url: &str, size: u64, digest: &str| {
@@ -114,6 +121,7 @@ mod tests {
         );
         for bad in [
             reply("v0.2.0", ASSET, "https://example.com/Pilune-Setup.exe", 9, &digest),
+            reply("v0.2.0", ASSET, "https://github.com/JunnDung/pilune/releases/download/v0.2.0/Pilune-Setup.exe", 9, &digest),
             reply("v0.2.0", "other.exe", &good, 9, &digest),
             reply("v0.2.0", ASSET, &good, 0, &digest),
             reply("v0.2.0", ASSET, &good, MAX_SIZE + 1, &digest),

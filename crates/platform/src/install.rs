@@ -1290,8 +1290,16 @@ mod tests {
     }
 
     #[test]
-    fn update_overwrites_old_install_and_keeps_autostart_choice() {
+    fn update_overwrites_old_install_and_keeps_autostart_choice_and_user_data() {
+        let _alone = crate::secrets::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let sb = Sandbox::new("update");
+        let (config, state) = (sb.target.roaming_dir.join("config.toml"), sb.target.local_dir.join("state.json"));
+        fs::create_dir_all(&sb.target.roaming_dir).unwrap();
+        fs::create_dir_all(&sb.target.local_dir).unwrap();
+        fs::write(&config, "# giu").unwrap();
+        fs::write(&state, "{}").unwrap();
+        let cred = format!("{}calendar/work", sb.target.cred_prefix);
+        write_cred(&cred, "secret");
         let v1 = Binaries { pilune: b"v1", clean: b"c1" };
         // Lần đầu tắt chạy cùng Windows.
         install(
@@ -1318,6 +1326,13 @@ mod tests {
             read_reg_sz(&sb.target.run_key, "Pilune").as_deref(),
             Some(format!("\"{}\" --guard", exe.display()).as_str())
         );
+
+        // Cài đè không đụng tới cấu hình, dữ liệu và khoá của người dùng.
+        let kept_cred = has_cred(&cred);
+        delete_cred(&cred);
+        assert!(kept_cred);
+        assert_eq!(fs::read_to_string(&config).unwrap(), "# giu");
+        assert_eq!(fs::read_to_string(&state).unwrap(), "{}");
     }
 
     #[test]

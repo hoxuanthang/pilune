@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.1.100 (fork, unreleased)
+
+Modified version of Pilune 0.1.0, maintained at hoxuanthang/pilune since 2026-12-28. A last number of 100 or more marks a fork build.
+
+- Updates come only from the releases of hoxuanthang/pilune. An installer already downloaded by the original Pilune is ignored.
+- GitHub Actions builds `Pilune-Setup.exe` and its SHA-256 for every pull request.
+
 ## 0.1.0 (2026-12-28)
 
 First version.

@@ -20,6 +20,9 @@
 
 <div align="center"><a href="docs/media/pilune.mp4">Watch the film with sound</a> (2:12)</div>
 
+> [!IMPORTANT]
+> This is a modified version of [JunnDung/pilune](https://github.com/JunnDung/pilune), changed since 2026-12-28 and versioned `x.y.100` and up. It updates only from the [releases of this fork](https://github.com/hoxuanthang/pilune/releases). The links below still lead to the original project.
+
 > [!NOTE]
 > Pilune is young. It runs on the maintainer's PC but has seen few other machines. Expect rough edges, and please [report them](https://github.com/JunnDung/pilune/issues/new/choose). One command brings the Windows taskbar back at any time.
 
