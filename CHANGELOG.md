@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.103 (fork, 2026-12-28)
+
+- AIMP shows up on the pill and in the music panel with title, artist, album, cover and progress. Play, pause, previous, next and seeking work, and so do the buttons in its window preview. Nothing needs to be installed or changed in AIMP.
+- AIMP takes part in the same choice as other players: playing beats paused, and a video does not replace playing music.
+- Songs without a title show their file name, without folder and extension.
+- With lyrics turned on, the title, artist and length of AIMP songs go to lrclib.net, as for every other music app.
+
 ## 0.1.102 (fork, 2026-12-28)
 
 Includes everything in 0.1.1 and 0.1.2 of the original Pilune, listed below. Updates still come only from hoxuanthang/pilune.
