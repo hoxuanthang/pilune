@@ -30,8 +30,11 @@ const BAR_SETTLE_MS: Ms = 160;
 const BAR_HIDE_MS: Ms = 700;
 /// Vừa đổi cài đặt của thanh thì cho thấy chừng này.
 const BAR_LOOK_MS: Ms = 2_500;
-const COPY_FAILED: &str = "Chưa chép được, bấm lại";
-const COPY_FAILED_EN: &str = "Copy failed, try again";
+
+fn copy_failed<T>(label: impl FnOnce(&'static str, &'static str) -> T) -> T {
+    label("Chưa chép được, bấm lại", "Copy failed, try again")
+}
+
 const HOVER_CLOSE_MS: Ms = 500;
 /// Kéo thanh tua thì chờ tay dừng chừng này rồi mới báo app nhạc, để nhạc không giật theo từng điểm ảnh.
 const SEEK_DELAY_MS: Ms = 150;
@@ -1304,7 +1307,7 @@ impl App {
     pub(crate) fn pill_preview_open(&self) -> bool {
         !self.away
             && self.settings.as_ref().is_some_and(|s| {
-                s.tab == crate::settings::Tab::Pill && !s.pill_behavior && s.find.trim().is_empty()
+                s.tab == crate::settings::Tab::Pill && s.arrange && s.find.trim().is_empty()
             })
     }
 
@@ -1670,8 +1673,8 @@ impl App {
     fn on_monitors(&mut self, list: Vec<MonitorInfo>, fx: &mut Vec<Effect>) {
         let count = list.len();
         if count != self.monitors.len() {
-            // Số thứ tự màn hình đã đổi. Tần số chưa giữ thì chưa ghi vào Windows, nên cắm lại là về mức cũ.
-            self.control.rate_checks.clear();
+            // The shell already remapped surviving devices to their new indices.
+            self.control.rate_checks.retain(|r| r.monitor < count);
             // Đang kéo file trên màn hình vừa rút thì không còn tin nào báo là đã thả.
             self.shelf_drag = false;
         }
@@ -1946,7 +1949,7 @@ impl App {
                 self.state.pill.show_said(now, if shown { crate::t!("Đã chép mã", "Code copied") } else { crate::t!("Đã chép", "Copied") }.into(), FEEDBACK_MS);
             }
             Event::Copied(_, false) => {
-                self.state.pill.show_said(now, crate::t!(COPY_FAILED, COPY_FAILED_EN).into(), FEEDBACK_MS);
+                self.state.pill.show_said(now, copy_failed(crate::lang::label).into(), FEEDBACK_MS);
             }
             Event::ConfigError(msg) => {
                 // Phần sau dấu hai chấm là lời của bộ đọc TOML, bằng tiếng Anh. Pill chỉ cần chỗ sai.
@@ -2175,6 +2178,9 @@ impl App {
                     tm.on_data(now, data, fx);
                 }
             }
+            Event::SleepFailed => {
+                self.state.pill.show_said(now, crate::t!("Không thể đưa máy vào chế độ ngủ", "Could not put this PC to sleep").into(), ERROR_MS);
+            }
             Event::CleanFailed => {
                 self.cleaning = CleanState::Idle;
                 self.state.pill.show_said(now, crate::t!("Không dọn được RAM", "Could not free up RAM").into(), ERROR_MS);
@@ -2374,7 +2380,9 @@ impl App {
                 if self.sort_pill_click(now, fx) {
                     return;
                 }
-                let retry = matches!(&self.pill, Pill::Said(s) if s == COPY_FAILED || s == COPY_FAILED_EN) && self.state.pill.code().is_some();
+                let retry = matches!(&self.pill, Pill::Said(s)
+                    if copy_failed(|vi, en| s == vi || s == en || s == crate::lang::label(vi, en)))
+                    && self.state.pill.code().is_some();
                 if !self.panel_open() && (self.pill.is_news() || retry) && self.pill_visible_on(mon) {
                     // Mã còn trên pill tới khi chép xong, để bấm lại được nếu app khác đang giữ clipboard.
                     if let Some(code) = self.state.pill.code() {
@@ -4143,6 +4151,14 @@ impl App {
             }
         }
 
+        // Bộ gõ đang dùng luôn nằm trên thanh, trừ khi người dùng đã tự kéo nó vào phần ẩn.
+        for icon in &self.state.raw_tray {
+            if icon.is_vietnamese_ime() && !order.contains(&icon.key) && !used_ids.contains(&icon.id) {
+                used_ids.push(icon.id);
+                pinned.push(icon.clone());
+            }
+        }
+
         let mut hidden = Vec::new();
         for key in order {
             for icon in &self.state.raw_tray {
@@ -4260,6 +4276,11 @@ impl App {
 
         let mut pins = self.config.tray.pinned.clone().unwrap_or_default();
         let mut order = self.config.tray.order.clone();
+        for icon in &self.tray_pinned {
+            if !pins.contains(&icon.key) {
+                pins.push(icon.key.clone());
+            }
+        }
         for icon in &self.tray_hidden {
             if !pins.contains(&icon.key) && !order.contains(&icon.key) {
                 order.push(icon.key.clone());
@@ -6625,6 +6646,21 @@ mod tests {
         })));
     }
 
+    #[test]
+    fn any_vietnamese_ime_starts_on_the_bar_and_stays_where_it_is_dropped() {
+        let mut app = mk_app();
+        app.config.tray.pinned = Some(vec!["steam".into()]);
+        let mut by_guid = mk_tray(3, "11223344-5566-7788-99aa-bbccddeeff00");
+        by_guid.app = "OpenKey".into();
+        app.on(0, Msg::Event(Event::Tray(vec![mk_tray(1, "evkey64.exe:2"), mk_tray(2, "steam"), by_guid, mk_tray(4, "docker")])));
+        let ids = |list: &[TrayIcon]| list.iter().map(|t| t.id).collect::<Vec<_>>();
+        assert_eq!((ids(&app.tray_pinned), ids(&app.tray_hidden)), (vec![2, 1, 3], vec![4]));
+        app.on(1, Msg::Do(0, Action::TrayDrop { id: 2, pinned: true, before: Some(3) }));
+        assert_eq!(ids(&app.tray_pinned), [1, 2, 3]);
+        app.on(2, Msg::Do(0, Action::TrayDrop { id: 1, pinned: false, before: None }));
+        assert_eq!((ids(&app.tray_pinned), ids(&app.tray_hidden)), (vec![2, 3], vec![4, 1]));
+    }
+
     // ---- Nơi mở ----
 
     #[test]
@@ -6724,6 +6760,13 @@ mod tests {
         assert_eq!(app.coding.clip_ui.undo.as_ref().unwrap().line, "a");
         app.on(200, Msg::Event(Event::ClipUndoRestored(None)));
         assert!(app.coding.clip_ui.undo.is_none());
+    }
+
+    #[test]
+    fn sleep_failure_is_visible() {
+        let mut app = mk_app();
+        app.on(100, Msg::Event(Event::SleepFailed));
+        assert_eq!(app.pill, Pill::Said("Không thể đưa máy vào chế độ ngủ".into()));
     }
 
     #[test]

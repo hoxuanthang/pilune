@@ -777,6 +777,7 @@ mod tests {
     #[test]
     fn sources_are_read_only_where_they_show() {
         let mut app = app();
+        app.config.pill.tiles.extend(["project", "dev_ports"].map(String::from));
         let mut go = |now, place| app.on(now, Msg::Do(0, Action::Open(place)));
         let home = go(10, Place::Panel(Page::Home));
         assert!(home.contains(&Effect::Look(Look { project: true, ports: true, containers: true, ..Look::default() })));

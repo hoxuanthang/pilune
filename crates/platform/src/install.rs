@@ -159,17 +159,13 @@ impl Target {
 
     /// Bộ cài và trình gỡ chạy riêng, trước khi giao diện chính đọc cấu hình.
     pub fn apply_language(&self) {
-        use pilune_core::config::{self, Language};
+        use pilune_core::config;
         let language = fs::read_to_string(self.roaming_dir.join("config.toml"))
             .ok()
             .and_then(|s| config::parse(&s).ok())
             .map(|cfg| cfg.appearance.language)
             .unwrap_or_default();
-        pilune_core::lang::set_english(match language {
-            Language::Auto => !crate::system::speaks_vietnamese(),
-            Language::Vi => false,
-            Language::En => true,
-        });
+        pilune_core::lang::select(language, || !crate::system::speaks_vietnamese());
     }
 
     pub fn exe_path(&self) -> PathBuf {

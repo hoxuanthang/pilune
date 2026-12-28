@@ -401,6 +401,7 @@ impl Plugins {
             | Ask::KeyPage
             | Ask::UseKey
             | Ask::ExportConfig
+            | Ask::CopyDiagnostics
             | Ask::ImportConfig
             | Ask::ClearArtworkCache
             | Ask::SaveThemes(_)
@@ -454,20 +455,17 @@ fn run_loop(
     write_secret: SecretWriter,
     include_bundled: bool,
 ) {
-    let mut entries = {
+    let (folder, history_dir, initial_config) = {
         let st = shared.0.lock().unwrap();
-        let entries = load_all(
-            &st.folder,
-            &st.history_dir,
-            &st.config,
-            &read_secret,
-            include_bundled,
-            Vec::new(),
-            &*log,
-        );
-        emit_all(&emit, &entries, &st.config, &read_secret);
-        entries
+        (st.folder.clone(), st.history_dir.clone(), st.config.clone())
     };
+    // Loading can read files and credentials or call the log sink. Keep UI requests available.
+    let load = |config: &Config, old| {
+        load_all(&folder, &history_dir, config, &read_secret, include_bundled, old, &*log)
+    };
+    let mut entries = load(&initial_config, Vec::new());
+    emit_all(&emit, &entries, &initial_config, &read_secret);
+    drop(initial_config);
 
     loop {
         let job = {
@@ -550,16 +548,14 @@ fn run_loop(
                 }
                 if st.reload {
                     st.reload = false;
-                    let old = std::mem::take(&mut entries);
-                    entries = load_all(
-                        &st.folder,
-                        &st.history_dir,
-                        &st.config,
-                        &read_secret,
-                        include_bundled,
-                        old,
-                        &*log,
-                    );
+                    let config = st.config.clone();
+                    drop(st);
+                    entries = load(&config, entries);
+                    st = shared.0.lock().unwrap();
+                    if st.stopped || st.reload || !st.pending_secrets.is_empty() {
+                        st.config_dirty = true;
+                        continue;
+                    }
                     changed = true;
                 }
                 if st.config_dirty {
@@ -698,7 +694,7 @@ fn run_loop(
         let finished = Instant::now();
         let finished_unix = unix_now();
 
-        let st = shared.0.lock().unwrap();
+        let mut st = shared.0.lock().unwrap();
         if st.stopped {
             continue;
         }
@@ -730,11 +726,15 @@ fn run_loop(
                     e.next_run = Some(finished + Duration::from_secs(wait));
                     // Giữ mặt cũ khi lỗi để thanh và thẻ không bị trắng.
                     e.state = if wanted { PluginState::Failed(short.clone()) } else { PluginState::Off };
+                    drop(st);
                     log("plugin", &format!("{id}: {short}"));
+                    st = shared.0.lock().unwrap();
                 }
             }
-            if !st.config_dirty && !st.reload && st.pending_secrets.is_empty() {
-                emit_all(&emit, &entries, &st.config, &read_secret);
+            if !st.stopped && !st.config_dirty && !st.reload && st.pending_secrets.is_empty() {
+                let config = st.config.clone();
+                drop(st);
+                emit_all(&emit, &entries, &config, &read_secret);
             }
         }
     }
@@ -2098,6 +2098,32 @@ pieces = [{{number = "{{r.value}}"}}]
     }
 
     #[test]
+    fn broken_plugin_logging_does_not_block_ui_at_start_or_reload() {
+        let dir = Temp::new();
+        fs::create_dir(dir.0.join("broken")).unwrap();
+        fs::write(dir.0.join("broken/plugin.toml"), "[").unwrap();
+        let (entered, wait) = mpsc::channel();
+        let (resume, paused) = mpsc::channel();
+        let log = Box::new(move |_: &str, _: &str| {
+            entered.send(()).unwrap();
+            let _ = paused.recv_timeout(Duration::from_secs(5));
+        });
+        let plugins = Plugins::start_with(
+            dir.0.clone(), &Config::default(), Arc::new(|_| {}), log, no_secrets, false,
+        );
+        for reload in [false, true] {
+            if reload {
+                plugins.shared.0.lock().unwrap().reload = true;
+                plugins.shared.1.notify_one();
+            }
+            wait.recv_timeout(Duration::from_secs(5)).unwrap();
+            let available = plugins.shared.0.try_lock().is_ok();
+            resume.send(()).unwrap();
+            assert!(available, "UI blocked during plugin load (reload={reload})");
+        }
+    }
+
+    #[test]
     fn folder_collision_skipped_and_logged_and_prepare_folder_creates_sample() {
         let dir = Temp::new();
         let target = dir.0.join("plugin");
@@ -2210,11 +2236,19 @@ value = "{{d.n|number}}"
         });
         let logs = Arc::new(Mutex::new(Vec::<String>::new()));
         let logs_c = logs.clone();
+        let (entered, wait) = mpsc::channel();
+        let (resume, paused) = mpsc::channel();
         let mut plugins = Plugins::start_with(
             dir.0.clone(),
             &Config::default(),
             emit,
-            Box::new(move |s, m| logs_c.lock().unwrap().push(format!("{s}: {m}"))),
+            Box::new(move |s, m| {
+                logs_c.lock().unwrap().push(format!("{s}: {m}"));
+                if m.contains("500") {
+                    entered.send(()).unwrap();
+                    let _ = paused.recv_timeout(Duration::from_secs(5));
+                }
+            }),
             no_secrets,
             false,
         );
@@ -2247,6 +2281,10 @@ value = "{{d.n|number}}"
         let mut cfg2 = Config::default();
         cfg2.plugin.insert("local-demo".into(), BTreeMap::from([("v".into(), "2".into())]));
         plugins.config(&cfg2);
+        wait.recv_timeout(Duration::from_secs(10)).unwrap();
+        let available = plugins.shared.0.try_lock().is_ok();
+        resume.send(()).unwrap();
+        assert!(available, "UI blocked while logging HTTP failure");
         let failed_plug = loop {
             let list = rx.recv_timeout(Duration::from_secs(10)).unwrap();
             if matches!(list[0].state, PluginState::Failed(_)) {

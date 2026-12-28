@@ -97,22 +97,30 @@ pub fn open_file(path: &Path) {
     }
 }
 
-/// Tên hiển thị của tài khoản đang đăng nhập. Rỗng khi tài khoản không đặt.
+/// Tên hiển thị của tài khoản đang đăng nhập. Tài khoản không đặt tên, tài khoản miền
+/// hoặc của công ty thì dùng tên đăng nhập, không hỏi máy chủ miền vì có thể phải chờ lâu.
 pub fn display_name() -> String {
     let mut user = [0u16; 257];
     let mut len = user.len() as u32;
     let mut info: *mut u8 = std::ptr::null_mut();
     // SAFETY: Bộ đệm đủ cho UNLEN + 1. Kết quả do Windows cấp được chép ra rồi trả lại.
     unsafe {
-        if GetUserNameW(Some(PWSTR(user.as_mut_ptr())), &mut len).is_err()
-            || NetUserGetInfo(PCWSTR::null(), PCWSTR(user.as_ptr()), 10, &mut info) != NERR_Success
-        {
+        if GetUserNameW(Some(PWSTR(user.as_mut_ptr())), &mut len).is_err() {
             return String::new();
         }
-        let name = (*info.cast::<USER_INFO_10>()).usri10_full_name.to_string().unwrap_or_default();
+        let login = PCWSTR(user.as_ptr()).to_string().unwrap_or_default();
+        if NetUserGetInfo(PCWSTR::null(), PCWSTR(user.as_ptr()), 10, &mut info) != NERR_Success {
+            return shown_name("", &login);
+        }
+        let full = (*info.cast::<USER_INFO_10>()).usri10_full_name.to_string().unwrap_or_default();
         NetApiBufferFree(Some(info.cast()));
-        name.trim().to_string()
+        shown_name(&full, &login)
     }
+}
+
+fn shown_name(full: &str, login: &str) -> String {
+    let full = full.trim();
+    if full.is_empty() { login.trim() } else { full }.to_string()
 }
 
 #[cfg(test)]
@@ -123,7 +131,13 @@ mod tests {
     fn display_name_is_a_single_trimmed_line() {
         let name = display_name();
         assert_eq!(name.trim(), name);
-        assert!(!name.contains(['\n', '\0']));
+        assert!(!name.is_empty() && !name.contains(['\n', '\0']));
+    }
+
+    #[test]
+    fn accounts_without_a_full_name_show_the_login_name() {
+        assert_eq!(shown_name("  ", "minh"), "minh");
+        assert_eq!(shown_name(" Minh Anh ", "minh"), "Minh Anh");
     }
 }
 

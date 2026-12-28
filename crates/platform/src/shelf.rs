@@ -65,8 +65,8 @@ pub struct Shelf {
     save_cv: Arc<Condvar>,
 }
 
-fn read_shelf(path: &Path) -> io::Result<Vec<String>> {
-    crate::files::read_merged(path, |mut old: Vec<String>, new| {
+fn read_shelf(path: &Path, emit: &dyn Fn(Event)) -> io::Result<Vec<String>> {
+    crate::files::read_merged(path, emit, |mut old: Vec<String>, new| {
         merge_paths(&mut old, &new);
         old
     })
@@ -74,7 +74,7 @@ fn read_shelf(path: &Path) -> io::Result<Vec<String>> {
 
 impl Shelf {
     pub fn start(worker: &Worker, store: PathBuf, emit: Emit) -> Self {
-        let loaded = read_shelf(&store);
+        let loaded = read_shelf(&store, &*emit);
         let writable = loaded.is_ok();
         let mut paths = loaded.unwrap_or_default();
         paths = unique_paths(&paths);
@@ -244,7 +244,7 @@ fn flush_save(inner: &Mutex<Inner>, save_cv: &Condvar, store: &Path, emit: &Emit
         drop(st);
         let result = (|| -> io::Result<u64> {
             if retry_read {
-                let (mut old, alternate) = match read_shelf(store) {
+                let (mut old, alternate) = match read_shelf(store, &**emit) {
                     Ok(paths) => (unique_paths(&paths), None),
                     Err(e) => {
                         let st = inner.lock().unwrap();
@@ -528,9 +528,9 @@ mod tests {
         let alt = dir.0.join("shelf.new-1-2-3.json");
         fs::write(&store, br#"["a","b"]"#).unwrap();
         fs::write(&alt, br#"["B","c"]"#).unwrap();
-        assert_eq!(read_shelf(&store).unwrap(), ["B", "c", "a"]);
+        assert_eq!(read_shelf(&store, &|_| {}).unwrap(), ["B", "c", "a"]);
         assert!(!alt.exists());
-        assert_eq!(read_shelf(&store).unwrap(), ["B", "c", "a"]);
+        assert_eq!(read_shelf(&store, &|_| {}).unwrap(), ["B", "c", "a"]);
     }
 
     #[test]

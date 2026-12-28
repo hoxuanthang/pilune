@@ -124,9 +124,20 @@ fn works(screens: &Screens) -> Vec<Rect> {
             let mid = POINT { x: r.x + r.w / 2, y: r.y + r.h / 2 };
             // SAFETY: `info` có kích thước đúng và là vùng ghi hợp lệ.
             let ok = unsafe { GetMonitorInfoW(MonitorFromPoint(mid, MONITOR_DEFAULTTOPRIMARY), &mut info) }.as_bool();
-            if ok { from_win(info.rcWork) } else { r }
+            work_area(r, ok.then_some(info.rcWork))
         })
         .collect()
+}
+
+fn work_area(screen: Rect, work: Option<RECT>) -> Rect {
+    work.map(from_win).filter(|r| r.w > 0 && r.h > 0).unwrap_or(screen)
+}
+
+#[test]
+fn other_pc_empty_work_area_does_not_panic_when_restoring_a_layout() {
+    let screen = Rect { x: -1920, y: 0, w: 1920, h: 1080 };
+    let area = work_area(screen, Some(RECT::default()));
+    assert_eq!(rect_of([0., 0., 1., 1.], area), screen);
 }
 
 fn from_win(r: RECT) -> Rect {

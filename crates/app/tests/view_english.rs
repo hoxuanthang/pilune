@@ -54,8 +54,8 @@ fn english_views_and_bilingual_search() {
         for (query, tab, vi, en) in [
             ("Kính mờ", Tab::Look, "Kính mờ", "Frosted glass"),
             ("Frosted glass", Tab::Look, "Kính mờ", "Frosted glass"),
-            ("Chiều cao thanh", Tab::Look, "Chiều cao thanh", "Bar height"),
-            ("Bar height", Tab::Look, "Chiều cao thanh", "Bar height"),
+            ("Chiều cao thanh", Tab::Bar, "Chiều cao thanh", "Bar height"),
+            ("Bar height", Tab::Bar, "Chiều cao thanh", "Bar height"),
             ("Lịch sử tác vụ", Tab::Privacy, "Ghi lịch sử tác vụ", "Record task history"),
             ("Record task history", Tab::Privacy, "Ghi lịch sử tác vụ", "Record task history"),
         ] {
@@ -64,6 +64,17 @@ fn english_views_and_bilingual_search() {
             assert!(hits.iter().any(|(page, name)| *page == tab && name == want), "{english} {query}");
         }
     }
+    for (index, &(_, native)) in lang::LANGUAGES.iter().enumerate() {
+        lang::select(pilune_core::config::Language::Other(index as u8 + 2), || unreachable!());
+        let settings = Settings { tab: Tab::Look, advanced: true, ..Settings::default() };
+        let node = settings::settings(&cx, &settings);
+        let mut words = Vec::new();
+        labels(&node, &mut words);
+        assert!(words.contains(&native));
+        let laid = layout(&ink, &node, settings::SIZE.0, 2000.0);
+        check(native, &node, &laid, laid.rect.w);
+    }
+    lang::set_english(true);
     let draw = |name: &str, n: Node<Action>, w| {
         let l = layout(&ink, &n, w, 2000.0);
         check(name, &n, &l, l.rect.w);

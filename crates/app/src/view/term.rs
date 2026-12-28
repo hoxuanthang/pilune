@@ -450,7 +450,7 @@ pub(super) mod tests {
                 check(Cmd::Answer(id,false));
             }
             if let Ok(dir) = std::env::var("PILUNE_OUT") {
-                let lang = t!("vi","en");
+                let lang = if pilune_core::lang::english() { "en" } else { "vi" };
                 save_png(&paint(&ink,&n,&l,1.),&std::path::Path::new(&dir).join(format!("{name}-{lang}.png"))).unwrap();
             }
         }

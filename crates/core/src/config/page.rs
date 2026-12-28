@@ -18,17 +18,15 @@ pub fn changed(tab: Tab, cfg: &Config) -> Vec<Field> {
         }};
     }
     match tab {
-        Tab::Bar => check! { bar { left, right, hidden_clusters } machine { show } quota { show } },
+        Tab::Bar => check! { bar { left, right, hidden_clusters, position, other_screens, desktop_corner, gap, shadow, hidden_screens, apps_per_screen, notices_on,
+                fullscreen, auto_hide, reveal_delay, slide, wheel, double_click, middle_click, height, icon_size, hidden_status } machine { show } quota { show } },
         Tab::Look => check! {
-            bar { position, other_screens, desktop_corner, gap, shadow, hidden_screens, apps_per_screen, notices_on,
-                fullscreen, auto_hide, reveal_delay, slide, wheel, double_click, middle_click, height, icon_size, hidden_status }
-            pill { shape, edge, reserve_space, hide_after, stay_for_music }
             appearance { language, size, font_weight, motion, motion_speed, glass, theme, material, background_top,
                 background_bottom, corners, thin_border, glass_blur, glass_tint, glass_saturation }
             color { follow_app, accent }
         },
         Tab::Walls => check! { wallpaper { folder } },
-        Tab::Pill => check! { pill { open_by, tiles, pages, lyrics_page_removed } clipboard { enabled } },
+        Tab::Pill => check! { pill { shape, edge, reserve_space, hide_after, stay_for_music, open_by, tiles, pages, lyrics_page_removed } clipboard { enabled } },
         Tab::Music => check! { music { lyrics, motion_cover, album_background, cover_quality } },
         Tab::Alerts => {
             check! { pill { notice_seconds, hide_banners, ignored_apps, download_notices } downloads { folder, use_hyperdownload } }

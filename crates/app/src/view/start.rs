@@ -451,7 +451,11 @@ fn result(cx: &Cx, i: usize, f: &Found, w: f32) -> Node<Action> {
             let image = page
                 .and_then(|p| cx.app.start.icons.get(p.icon_key()))
                 .map_or_else(|| blank(26.0, 26.0), |p| pic(p, 26.0, 26.0));
-            line(image, page.map_or("", |p| t!(p.vi, p.en)), page.map_or("", |p| t!(p.en, if p.kind == WinKind::Tool { "Windows tools" } else { "Windows settings" })))
+            let kind = page.map_or("", |p| match p.kind {
+                WinKind::Tool => t!(p.en, "Windows tools"),
+                WinKind::Settings => t!(p.en, "Windows settings"),
+            });
+            line(image, page.map_or("", |p| p.name()), kind)
         }
         Found::Widget(id) => {
             let image = match cx.app.widgets.plugins.iter().find(|p| p.id == *id) {
@@ -653,7 +657,7 @@ fn detail_pane(cx: &Cx, picked: usize, f: &Found) -> Node<Action> {
                 Some(WinKind::Tool) => t!("Công cụ Windows", "Windows tools"),
                 _ => t!("Cài đặt Windows", "Windows settings"),
             };
-            (image, page.map_or("", |p| t!(p.vi, p.en)).to_string(), kind)
+            (image, page.map_or("", |p| p.name()).to_string(), kind)
         }
         Found::Setting(s) => {
             let name = SETTINGS.iter().find(|x| x.0 == *s).map_or("", |x| x.1);
@@ -787,32 +791,34 @@ fn footer(cx: &Cx) -> Node<Action> {
     let initial: String = name.trim().chars().next().into_iter().flat_map(char::to_uppercase).collect();
     let face = if initial.is_empty() { icon("f-person", 16.0) } else { text(initial, 14.0, 700) };
     let face = row([face.color(BLACK)]).size(30.0, 30.0).center().bg(accent).radius(15.0);
-    let button = |image: &'static str, label: &str, action: Action, ask: Option<&str>| {
-        let color = if ask.is_some() { WARN } else { WHITE };
-        let mut kids = vec![icon(image, 18.0).color(color)];
-        kids.extend(ask.map(|s| text(s, 14.0, 600).color(color)));
-        row(kids)
-            .h(Len::Px(36.0))
+    let pending = cx.app.start.confirm;
+    let question = match pending {
+        Some(Sys::Restart) => t!("Khởi động lại?", "Restart?"),
+        Some(Sys::ShutDown) => t!("Tắt máy?", "Shut down?"),
+        _ => "",
+    };
+    let button = |image: &'static str, label: &str, what: Sys| {
+        let asking = pending == Some(what);
+        let node = row([icon(image, 18.0).color(if asking { WARN } else { WHITE })])
+            .size(36.0, 36.0)
             .center()
-            .gap(7.0)
-            .pad(9.0, 0.0, 9.0, 0.0)
             .radius(11.0)
             .hover(CHIP)
-            .button(label, action)
+            .button(if asking { question } else { label }, Action::Sys(what));
+        if asking { node.bg(WARN.alpha(0.18)) } else { node }
     };
-    let ask = |what: Sys, s: &'static str| (cx.app.start.confirm == Some(what)).then_some(s);
     row([
         row([row([face]).pad(2.0, 0.0, 7.0, 0.0), ellipsis(name, 14.0, 600).max_w(220.0)])
             .h(Len::Px(36.0))
             .gap(4.0)
             .radius(11.0)
-            .button(t!("Cài đặt Pilune", "Pilune settings"), Action::Settings(settings::Do::Open(settings::Tab::Bar))),
-        space(),
-        button("f-settings", t!("Cài đặt", "Settings"), Action::Sys(Sys::Settings), None),
-        button("f-lock-closed", t!("Khóa", "Lock"), Action::Sys(Sys::Lock), None),
-        button("f-sleep", t!("Ngủ", "Sleep"), Action::Sys(Sys::Sleep), None),
-        button("f-arrow-clockwise", t!("Khởi động lại", "Restart"), Action::Sys(Sys::Restart), ask(Sys::Restart, t!("Khởi động lại?", "Restart?"))),
-        button("f-power", t!("Tắt máy", "Shut down"), Action::Sys(Sys::ShutDown), ask(Sys::ShutDown, t!("Tắt máy?", "Shut down?"))),
+            .button(t!("Cài đặt Pilune", "Pilune settings"), Action::Settings(settings::Do::Open(settings::Tab::Hello))),
+        row([text(question, 14.0, 600).color(WARN)]).grow().justify(Align::End),
+        button("f-settings", t!("Cài đặt", "Settings"), Sys::Settings),
+        button("f-lock-closed", t!("Khóa", "Lock"), Sys::Lock),
+        button("f-sleep", t!("Ngủ", "Sleep"), Sys::Sleep),
+        button("f-arrow-clockwise", t!("Khởi động lại", "Restart"), Sys::Restart),
+        button("f-power", t!("Tắt máy", "Shut down"), Sys::ShutDown),
     ])
     .h(Len::Px(72.0))
     .gap(4.0)

@@ -17,9 +17,9 @@ pub enum Tab {
     Hello,
     #[default]
     Bar,
+    Pill,
     Look,
     Walls,
-    Pill,
     Music,
     Alerts,
     Plugins,
@@ -36,9 +36,9 @@ pub enum Tab {
 impl Tab {
     pub const ALL: [Tab; 15] = [
         Tab::Bar,
+        Tab::Pill,
         Tab::Look,
         Tab::Walls,
-        Tab::Pill,
         Tab::Music,
         Tab::Alerts,
         Tab::Plugins,
@@ -55,9 +55,9 @@ impl Tab {
     pub const ALL_WITH_HELLO: [Tab; 16] = [
         Tab::Hello,
         Tab::Bar,
+        Tab::Pill,
         Tab::Look,
         Tab::Walls,
-        Tab::Pill,
         Tab::Music,
         Tab::Alerts,
         Tab::Plugins,
@@ -71,13 +71,35 @@ impl Tab {
         Tab::About,
     ];
 
+    /// Một dòng nói trang này chỉnh gì, hiện dưới tên trang và ở các lối dẫn tới trang.
+    pub fn about(self) -> &'static str {
+        match self {
+            Tab::Hello => crate::t!("Bấm vào phần bạn muốn chỉnh", "Click the part you want to change"),
+            Tab::Bar => crate::t!("Vị trí, kích cỡ, tự ẩn và tiện ích", "Position, size, hiding and widgets"),
+            Tab::Pill => crate::t!("Dáng, vị trí và các ô trong bảng", "Shape, position and panel tiles"),
+            Tab::Look => crate::t!("Chủ đề, màu, cỡ chữ, ngôn ngữ và chuyển động", "Theme, colors, text size, language and motion"),
+            Tab::Walls => crate::t!("Đổi hình nền cho từng màn hình", "Change the wallpaper of each display"),
+            Tab::Music => crate::t!("Lời bài hát và bìa album trên pill", "Lyrics and album art on the pill"),
+            Tab::Alerts => crate::t!("Tin hiện trên pill, app bị chặn và tải xuống", "Alerts on the pill, muted apps and downloads"),
+            Tab::Plugins => crate::t!("Nối thêm dịch vụ khác vào thanh và pill", "Connect other services to the bar and pill"),
+            Tab::Apps => crate::t!("Biểu tượng ứng dụng trên thanh và giờ tập trung", "App icons on the bar and focus time"),
+            Tab::Start => crate::t!("Phím Win, Alt+Tab, terminal và chụp màn hình", "Win key, Alt+Tab, terminal and screenshots"),
+            Tab::Ai => crate::t!("Trợ lý AI, GitHub và lệnh nhanh", "AI assistants, GitHub and quick commands"),
+            Tab::Clock => crate::t!("Đồng hồ, lịch, nhắc hẹn và nơi xem thời tiết", "Clock, calendar, reminders and weather location"),
+            Tab::Memory => crate::t!("Dọn máy, dọn RAM và sắp xếp file", "Clean up the PC and RAM, sort files"),
+            Tab::Sort => crate::t!("Tự chuyển file vào đúng thư mục", "Move files into the right folders"),
+            Tab::Privacy => crate::t!("Pilune gửi gì ra mạng và đặt lại cài đặt", "What Pilune sends online, and reset"),
+            Tab::About => crate::t!("Phiên bản, cập nhật, sao lưu và báo lỗi", "Version, updates, backup and bug reports"),
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
-            Tab::Hello => crate::t!("Bắt đầu", "Get started"),
-            Tab::Bar => crate::t!("Bố trí thanh", "Bar layout"),
-            Tab::Look => crate::t!("Cỡ và màu sắc", "Size and colors"),
+            Tab::Hello => crate::t!("Tổng quan", "Overview"),
+            Tab::Bar => crate::t!("Thanh", "Bar"),
+            Tab::Look => crate::t!("Chủ đề và chữ", "Theme and text"),
             Tab::Walls => crate::t!("Hình nền", "Wallpaper"),
-            Tab::Pill => crate::t!("Bảng Pill", "Pill panel"),
+            Tab::Pill => crate::t!("Pill và Notch", "Pill and notch"),
             Tab::Music => crate::t!("Nhạc và lời", "Music and lyrics"),
             Tab::Alerts => crate::t!("Thông báo", "Notifications"),
             Tab::Plugins => crate::t!("Plugin", "Plugins"),
@@ -101,7 +123,7 @@ pub struct Settings {
     pub display: usize,
     pub monitor: MonitorId,
     pub tab: Tab,
-    /// Lần chạy đầu: giữ trang Bắt đầu ở đầu cột trái cho tới khi đóng cửa sổ.
+    /// Lần chạy đầu: trang Tổng quan có thêm nút Xong.
     pub hello: bool,
     /// Lần chuyển gần nhất là quay lại, nên trang mới vào từ bên trái.
     pub back: bool,
@@ -134,8 +156,9 @@ pub struct Settings {
     pub highlight_until: Option<Ms>,
     /// Kết quả xuất hoặc nhập file cấu hình `.pilune` (`true` khi lỗi).
     pub io_note: Option<(String, bool)>,
-    /// Đang xem phần "Cách hoạt động" của trang Pill (`false` là "Sắp xếp ô").
-    pub pill_behavior: bool,
+    pub diagnostics_note: Option<&'static str>,
+    /// Trang Thanh và trang Pill: đang xem phần sắp xếp (`false` là "Kiểu dáng").
+    pub arrange: bool,
     pub delete_page: bool,
     /// Ô vừa được thêm hoặc chọn từ pill thật, để pill giả lập cuộn tới đúng ô đó.
     pub pill_reveal: Option<(WidgetId, u32)>,
@@ -248,13 +271,6 @@ pub fn key_matches(hint: &str, text: &str) -> bool {
 
 pub mod mail;
 
-impl Settings {
-    /// Danh sách trang hiện ở cột trái.
-    pub fn tabs(&self) -> &'static [Tab] {
-        if self.hello { &Tab::ALL_WITH_HELLO } else { &Tab::ALL }
-    }
-}
-
 /// Một ô gõ được.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Slot {
@@ -355,8 +371,10 @@ pub enum Do {
     TileSort { id: u64, step: Sorted },
     /// Mở trang Pill và chọn sẵn ô này.
     Tiles(Option<WidgetId>),
-    /// Chuyển giữa phần "Sắp xếp ô" (`false`) và "Cách hoạt động" (`true`) trong trang Pill.
-    PillMode(bool),
+    /// Chuyển giữa phần "Kiểu dáng" (`false`) và phần sắp xếp (`true`) trong trang Thanh hoặc Pill.
+    Arrange(bool),
+    /// Mở kho tiện ích của thanh.
+    Widgets,
     /// Chữ trong ô tìm tiện ích.
     Query(String),
     /// Chọn một cụm trong mô hình của thanh, hoặc một ô ở trang Pill.
@@ -394,6 +412,7 @@ pub enum Do {
     Find(String),
     /// Bấm một dòng trong kết quả tìm: nhảy tới đúng trang và làm sáng dòng đó một nhịp.
     Jump { tab: Tab, row: String },
+    CopyDiagnostics,
     /// Xuất cấu hình sang file `.pilune`.
     ExportConfig,
     /// Nhập cấu hình từ file `.pilune`.
@@ -472,6 +491,7 @@ pub enum Ask {
     Folder,
     Reload,
     Minimize,
+    CopyDiagnostics,
     ExportConfig,
     ImportConfig,
     ClearArtworkCache,
@@ -548,7 +568,7 @@ impl App {
                 self.settings_up = self.settings.is_none() || self.open.is_some();
                 self.set_open(None, fx);
                 let old = self.settings.take();
-                let hello = old.as_ref().map_or(tab == Tab::Hello, |s| s.hello || tab == Tab::Hello);
+                let hello = old.as_ref().is_some_and(|s| s.hello);
                 let turn = old.as_ref().map_or(0, |s| s.turn.wrapping_add(1));
                 self.settings = Some(Settings {
                     monitor: old.as_ref().map_or(mon, |s| s.monitor),
@@ -721,7 +741,7 @@ impl App {
                 }
                 self.settings_do(mon, Do::Open(Tab::Pill), fx);
                 if let Some(s) = &mut self.settings {
-                    s.pill_behavior = false;
+                    s.arrange = true;
                     s.picked = id;
                     if let Some(id) = id {
                         let turn = s.pill_reveal.map_or(1, |(_, t)| t.wrapping_add(1));
@@ -729,10 +749,16 @@ impl App {
                     }
                 }
             }
-            Do::PillMode(behavior) => {
+            Do::Widgets => {
+                self.settings_do(mon, Do::Open(Tab::Bar), fx);
                 if let Some(s) = &mut self.settings {
-                    s.back = !behavior && s.pill_behavior;
-                    s.pill_behavior = behavior;
+                    s.arrange = true;
+                }
+            }
+            Do::Arrange(on) => {
+                if let Some(s) = &mut self.settings {
+                    s.back = !on && s.arrange;
+                    s.arrange = on;
                     s.pill_reveal = None;
                     s.editing = None;
                 }
@@ -927,7 +953,7 @@ impl App {
                     s.reset = None;
                     s.tab = tab;
                     s.advanced = true;
-                    s.pill_behavior = tab == Tab::Pill;
+                    s.arrange = false;
                     s.pill_reveal = None;
                     s.find.clear();
                     s.plugin = None;
@@ -942,6 +968,12 @@ impl App {
                 }
             }
             Do::ExportConfig => fx.push(Effect::Settings(Ask::ExportConfig)),
+            Do::CopyDiagnostics => {
+                if let Some(s) = &mut self.settings && s.tab == Tab::About {
+                    s.diagnostics_note = Some(crate::t!("Đang đọc thông tin máy…", "Reading system details…"));
+                    fx.push(Effect::Settings(Ask::CopyDiagnostics));
+                }
+            }
             Do::ResetPage | Do::UndoPage => {
                 if let Some(s) = &mut self.settings {
                     if matches!(what, Do::UndoPage) {
@@ -1648,7 +1680,9 @@ pub fn search(query: &str) -> Vec<&'static Info> {
             };
             let vi = score(&widget::ALL.vi[index], false);
             let en = score(&widget::ALL.en[index], true);
-            Some((vi.into_iter().chain(en).max_by(f32::total_cmp)?, i))
+            let translated = (crate::lang::active() > 1)
+                .then(|| fits(query, i.name, &format!("{} {}", i.about, i.group.name()))).flatten();
+            Some((vi.into_iter().chain(en).chain(translated).max_by(f32::total_cmp)?, i))
         })
         .collect();
     hits.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -1688,7 +1722,10 @@ mod tests {
     }
 
     fn app() -> App {
-        App::new(Config::default(), Saved::default())
+        let mut config = Config::default();
+        config.bar.left = ["wallpaper", "project", "machine", "quota"].map(String::from).into();
+        config.bar.right = ["apps", "github"].map(String::from).into();
+        App::new(config, Saved::default())
     }
 
     #[test]
@@ -1939,30 +1976,23 @@ mod tests {
     }
 
     #[test]
-    fn hello_tab_appears_only_until_settings_window_closes() {
+    fn first_run_mark_lasts_until_the_window_closes() {
         let mut app = app();
-        assert!(!Tab::ALL.contains(&Tab::Hello), "--check dùng Tab::ALL nên không mở Hello");
+        assert!(!Tab::ALL.contains(&Tab::Hello), "--check dùng Tab::ALL nên không mở Tổng quan");
+        app.settings = Some(Settings { tab: Tab::Hello, hello: true, ..Settings::default() });
 
-        run(&mut app, Do::Open(Tab::Hello));
-        let s = app.settings.as_ref().unwrap();
-        assert_eq!(s.tab, Tab::Hello);
-        assert!(s.hello);
-        assert_eq!(s.tabs().first(), Some(&Tab::Hello));
-
-        // Chuyển sang trang khác trong cùng cửa sổ thì trang Bắt đầu vẫn ở đầu cột trái.
         run(&mut app, Do::Open(Tab::Bar));
         let s = app.settings.as_ref().unwrap();
         assert_eq!(s.tab, Tab::Bar);
-        assert!(s.hello);
-        assert_eq!(s.tabs().first(), Some(&Tab::Hello));
+        assert!(s.hello && !s.arrange, "trang Thanh mở phần Kiểu dáng trước");
 
-        // Đóng cửa sổ rồi mở lại thì trang Bắt đầu không còn nữa.
         run(&mut app, Do::Close);
-        assert!(app.settings.is_none());
-        run(&mut app, Do::Open(Tab::Bar));
+        run(&mut app, Do::Open(Tab::Hello));
+        assert!(!app.settings.as_ref().unwrap().hello);
+
+        run(&mut app, Do::Widgets);
         let s = app.settings.as_ref().unwrap();
-        assert!(!s.hello);
-        assert!(!s.tabs().contains(&Tab::Hello));
+        assert!(s.tab == Tab::Bar && s.arrange);
     }
 
     #[test]
@@ -2134,32 +2164,32 @@ mod tests {
     }
 
     #[test]
-    fn pill_mode_switches_sections_and_jump_opens_behavior_while_tiles_opens_arrange() {
+    fn pill_page_opens_on_style_and_tiles_opens_arrange() {
         let mut app = app();
         run(&mut app, Do::Open(Tab::Pill));
-        assert!(!app.settings.as_ref().unwrap().pill_behavior);
+        assert!(!app.settings.as_ref().unwrap().arrange);
 
-        run(&mut app, Do::PillMode(true));
-        assert!(app.settings.as_ref().unwrap().pill_behavior);
+        run(&mut app, Do::Arrange(true));
+        assert!(app.settings.as_ref().unwrap().arrange);
         assert!(!app.settings.as_ref().unwrap().back);
 
-        run(&mut app, Do::PillMode(false));
-        assert!(!app.settings.as_ref().unwrap().pill_behavior);
+        run(&mut app, Do::Arrange(false));
+        assert!(!app.settings.as_ref().unwrap().arrange);
         assert!(app.settings.as_ref().unwrap().back);
 
-        // Nhảy từ ô tìm tới một dòng của trang Pill -> mở phần "Cách hoạt động" và làm sáng dòng đó.
+        // Nhảy từ ô tìm tới một dòng của trang Pill -> mở phần "Kiểu dáng" và làm sáng dòng đó.
         run(&mut app, Do::Open(Tab::Bar));
         run(&mut app, Do::Jump { tab: Tab::Pill, row: "Lời bài hát".into() });
         let s = app.settings.as_ref().unwrap();
         assert_eq!(s.tab, Tab::Pill);
-        assert!(s.pill_behavior);
+        assert!(!s.arrange);
         assert_eq!(s.highlight.as_deref(), Some("Lời bài hát"));
 
         // Do::Tiles mở "Sắp xếp ô", chọn ô và đánh dấu cuộn tới nó.
         run(&mut app, Do::Tiles(Some("todos")));
         let s = app.settings.as_ref().unwrap();
         assert_eq!(s.tab, Tab::Pill);
-        assert!(!s.pill_behavior);
+        assert!(s.arrange);
         assert_eq!(s.picked, Some("todos"));
         assert_eq!(s.pill_reveal.map(|(id, _)| id), Some("todos"));
     }

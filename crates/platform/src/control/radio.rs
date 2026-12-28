@@ -1,7 +1,7 @@
 //! Wi-Fi, Bluetooth và chế độ máy bay.
 use crate::{status::wifi_bars, worker::{self, Worker}};
 use pilune_core::{
-    data::{BtDevice, DeviceKind, Headset, Radios, Wifi, WifiNet},
+    data::{BtDevice, DeviceKind, Headset, Radios, Wifi, WifiIssue, WifiNet},
     msg::{ControlPage, Emit, Event, Set},
     bluetooth::{Command, Failure, Prompt, Update},
     widget::{Data as WidgetData, machine::{DeviceBattery, Data}},
@@ -125,8 +125,9 @@ impl Radio {
         if let Set::WifiJoin(name, key) = set {
             // Nối mất vài giây, trang đang mở vẫn phải đọc tiếp nên không chạy trên luồng của trang.
             let emit = self.emit.clone();
+            let adapter = self.memory.lock().unwrap().last_wifi.as_ref().and_then(Option::as_ref).and_then(|w| w.adapter);
             worker::aside(move || {
-                let how = super::wifi::join(&name, key.as_ref());
+                let how = super::wifi::join(&name, key.as_ref(), adapter);
                 emit(Event::WifiTried(name, how));
             });
             return;
@@ -139,11 +140,11 @@ impl Radio {
                     if res == Ok(RadioAccessStatus::Allowed) {
                         send_job(&emit, &slot, &mem, Job::Set(set), false);
                     } else {
-                        deny_radio(&slot, &mem);
+                        deny_radio(&emit, &slot, &mem);
                     }
                 })
             });
-            if queued.is_err() { deny_radio(&self.tx, &self.memory); }
+            if queued.is_err() { deny_radio(&self.emit, &self.tx, &self.memory); }
             return;
         }
         send_job(&self.emit, &self.tx, &self.memory, Job::Set(set), false);
@@ -170,7 +171,12 @@ fn send_job(emit: &Emit, slot: &Mutex<Option<Sender<Job>>>, memory: &Arc<Mutex<M
     *guard = keep.then_some(tx);
     let _ = std::thread::Builder::new().name("wave".into()).spawn(move || run_thread(rx, session));
 }
-fn deny_radio(slot: &Mutex<Option<Sender<Job>>>, memory: &Arc<Mutex<Memory>>) {
+fn report_radio_failure(emit: &Emit) {
+    emit(Event::Say(pilune_core::t!("Windows không cho đổi trạng thái sóng", "Windows blocked the radio change").into()));
+}
+
+fn deny_radio(emit: &Emit, slot: &Mutex<Option<Sender<Job>>>, memory: &Arc<Mutex<Memory>>) {
+    report_radio_failure(emit);
     memory.lock().unwrap().last_radios = None;
     if let Some(tx) = slot.lock().unwrap().as_ref() { let _ = tx.send(Job::Denied); }
 }
@@ -225,7 +231,7 @@ impl Session {
             Some(ControlPage::Main) => (read_wifi(self.w.wifi_on, None), None),
             Some(ControlPage::Wifi) => (
                 read_wifi(self.w.wifi_on, Some(&mut self.w.wifi_sample)),
-                (self.w.wifi_on == Some(true)).then(|| Instant::now() + WIFI_TICK),
+                Some(Instant::now() + WIFI_TICK),
             ),
             _ => return self.w.wifi_tick = None,
         };
@@ -325,8 +331,10 @@ impl Session {
         match set {
             Set::Pairing(cmd) => return self.pair_command(cmd),
             Set::WifiLeave => {
-                self.memory.lock().unwrap().last_wifi = None;
-                if let Some(w) = Wlan::open() { w.leave(); }
+                let adapter = self.memory.lock().unwrap().last_wifi.take().flatten().and_then(|w| w.adapter);
+                if !Wlan::open().is_ok_and(|w| w.leave(adapter)) {
+                    (self.emit)(Event::Say(pilune_core::t!("Không ngắt được Wi-Fi", "Could not disconnect Wi-Fi").into()));
+                }
                 return self.refresh();
             }
             Set::BtConnect(id, on) => {
@@ -339,7 +347,7 @@ impl Session {
                 mem.airplane.set_radio(kind, on);
                 mem.last_radios = None;
                 drop(mem);
-                change(radios().into_iter().filter(|s| s.Kind() == Ok(kind)), on);
+                change(&self.emit, radios().into_iter().filter(|s| s.Kind() == Ok(kind)), on);
             }
             Set::Airplane(on) => {
                 let list = radios();
@@ -349,7 +357,7 @@ impl Session {
                     mem.last_radios = None;
                     mem.airplane.toggle(on, &pairs)
                 };
-                change(list.into_iter().filter(|s| s.Kind().is_ok_and(|k| target.contains(&k))), !on);
+                change(&self.emit, list.into_iter().filter(|s| s.Kind().is_ok_and(|k| target.contains(&k))), !on);
             }
             _ => return,
         }
@@ -400,7 +408,9 @@ impl Session {
             self.emit_changed(|m| &mut m.last_bt, paired, Event::Bluetooth);
         }
         if self.w.page == Some(ControlPage::Wifi) && self.w.wifi_tick.is_some_and(|at| now >= at) {
-            self.send_wifi();
+            let state = states(&radios());
+            self.memory.lock().unwrap().airplane.observe(state);
+            self.publish(state);
         }
     }
 }
@@ -494,8 +504,15 @@ fn fold_radios(items: impl IntoIterator<Item = (RadioKind, bool)>) -> Radios {
     }
     out
 }
-fn change(list: impl Iterator<Item = Switch>, on: bool) {
-    for s in list { let _ = s.SetStateAsync(if on { RadioState::On } else { RadioState::Off }).and_then(|op| op.join()); }
+fn change(emit: &Emit, list: impl Iterator<Item = Switch>, on: bool) {
+    let mut found = false;
+    let mut failed = false;
+    for s in list {
+        found = true;
+        failed |= s.SetStateAsync(if on { RadioState::On } else { RadioState::Off })
+            .and_then(|op| op.join()) != Ok(RadioAccessStatus::Allowed);
+    }
+    if !found || failed { report_radio_failure(emit); }
 }
 fn radios() -> Vec<Switch> {
     Switch::GetRadiosAsync().and_then(|op| op.join()).into_iter().flatten().collect()
@@ -510,26 +527,58 @@ fn emit_if_changed<T: PartialEq + Clone>(last: &mut Option<T>, value: T, emit: i
     true
 }
 
-pub(super) struct Wlan(pub HANDLE);
+use crate::status::{has_wifi_card, wifi_profile, wlan_ok};
+use std::cell::Cell;
+use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SERVICE_DISABLED, ERROR_SERVICE_NOT_ACTIVE};
+
+#[derive(Default)]
+struct WlanErrors {
+    issue: Cell<Option<WifiIssue>>,
+}
+
+impl WlanErrors {
+    fn check(&self, api: &'static str, code: u32) -> bool {
+        if wlan_ok(api, code) { return true; }
+        let issue = match code {
+            c if c == ERROR_ACCESS_DENIED.0 && matches!(api, "WlanGetAvailableNetworkList2" | "WlanQueryInterface(current)" | "WlanScan" | "WlanGetNetworkBssList") => WifiIssue::Location,
+            c if c == ERROR_SERVICE_NOT_ACTIVE.0 || c == ERROR_SERVICE_DISABLED.0 => WifiIssue::Service,
+            // A scan or signal query can fail for a moment, and the network list is still good.
+            _ if matches!(api, "WlanQueryInterface(current)" | "WlanScan" | "WlanGetNetworkBssList") => return false,
+            _ => WifiIssue::Unavailable,
+        };
+        if issue != WifiIssue::Unavailable || self.issue.get().is_none() { self.issue.set(Some(issue)); }
+        false
+    }
+}
+
+pub(super) struct Wlan(pub HANDLE, WlanErrors);
 impl Drop for Wlan {
     fn drop(&mut self) {
         // SAFETY: Handle do WlanOpenHandle cấp, chỉ đóng một lần.
-        unsafe { WlanCloseHandle(self.0, None); }
+        unsafe { wlan_ok("WlanCloseHandle", WlanCloseHandle(self.0, None)); }
     }
 }
 impl Wlan {
-    pub fn open() -> Option<Self> {
+    pub(super) fn check_station(&self, code: u32) -> bool {
+        self.1.check("WlanGetNetworkBssList", code)
+    }
+    pub fn open() -> std::result::Result<Self, WifiIssue> {
+        let errors = WlanErrors::default();
         let mut handle = HANDLE::default();
         // SAFETY: Hai biến đầu ra còn sống trong lời gọi.
-        (unsafe { WlanOpenHandle(2, None, &mut 0, &mut handle) } == 0).then(|| Self(handle))
+        if errors.check("WlanOpenHandle", unsafe { WlanOpenHandle(2, None, &mut 0, &mut handle) }) {
+            Ok(Self(handle, errors))
+        } else {
+            Err(errors.issue.get().unwrap_or(WifiIssue::Unavailable))
+        }
     }
     pub fn adapter(&self) -> Option<WLAN_INTERFACE_INFO> {
         let mut data = ptr::null_mut();
         // SAFETY: API cấp mảng mềm chứa đúng dwNumberOfItems mục. Sao chép trước khi giải phóng.
         unsafe {
-            if WlanEnumInterfaces(self.0, None, &mut data) != 0 || data.is_null() { return None; }
+            if !self.1.check("WlanEnumInterfaces", WlanEnumInterfaces(self.0, None, &mut data)) || data.is_null() { return None; }
             let rows = std::slice::from_raw_parts(ptr::addr_of!((*data).InterfaceInfo).cast::<WLAN_INTERFACE_INFO>(), (*data).dwNumberOfItems as usize);
-            let result = rows.iter().find(|r| r.isState == wlan_interface_state_connected).or(rows.first()).copied();
+            let result = select_adapter(rows);
             WlanFreeMemory(data.cast());
             result
         }
@@ -538,7 +587,7 @@ impl Wlan {
         let mut data = ptr::null_mut();
         // SAFETY: WLAN cấp bộ nhớ cho toàn bộ mảng Network, sao chép xong mới trả lại.
         unsafe {
-            if WlanGetAvailableNetworkList2(self.0, id, 0, None, &mut data) != 0 || data.is_null() { return vec![]; }
+            if !self.1.check("WlanGetAvailableNetworkList2", WlanGetAvailableNetworkList2(self.0, id, 0, None, &mut data)) || data.is_null() { return vec![]; }
             let rows = std::slice::from_raw_parts(ptr::addr_of!((*data).Network).cast::<WLAN_AVAILABLE_NETWORK_V2>(), (*data).dwNumberOfItems as usize).to_vec();
             WlanFreeMemory(data.cast());
             rows
@@ -549,7 +598,7 @@ impl Wlan {
         let mut len = 0;
         // SAFETY: Opcode xác định kiểu kết quả, kiểm tra kích thước trước khi sao chép.
         unsafe {
-            if WlanQueryInterface(self.0, id, wlan_intf_opcode_current_connection, None, &mut len, &mut data, None) != 0 || data.is_null() {
+            if !self.1.check("WlanQueryInterface(current)", WlanQueryInterface(self.0, id, wlan_intf_opcode_current_connection, None, &mut len, &mut data, None)) || data.is_null() {
                 return None;
             }
             let value = (len as usize >= size_of::<WLAN_CONNECTION_ATTRIBUTES>()).then(|| *data.cast::<WLAN_CONNECTION_ATTRIBUTES>());
@@ -557,11 +606,12 @@ impl Wlan {
             value
         }
     }
-    fn leave(&self) {
-        if let Some(a) = self.adapter().filter(|a| a.isState == wlan_interface_state_connected) {
+    fn leave(&self, adapter: Option<u128>) -> bool {
+        if let Some(a) = self.adapter().filter(|a| a.isState == wlan_interface_state_connected && Some(a.InterfaceGuid.to_u128()) == adapter) {
             // SAFETY: GUID lấy từ phiên WLAN còn mở.
-            unsafe { WlanDisconnect(self.0, &a.InterfaceGuid, None); }
+            return wlan_ok("WlanDisconnect", unsafe { WlanDisconnect(self.0, &a.InterfaceGuid, None) });
         }
+        false
     }
 }
 pub(super) fn known(n: &WLAN_AVAILABLE_NETWORK_V2) -> bool {
@@ -569,7 +619,18 @@ pub(super) fn known(n: &WLAN_AVAILABLE_NETWORK_V2) -> bool {
 }
 pub(super) fn ssid(s: &DOT11_SSID) -> Option<String> {
     let bytes = s.ucSSID.get(..s.uSSIDLength as usize)?;
-    (!bytes.is_empty()).then(|| String::from_utf8_lossy(bytes).into_owned())
+    if bytes.is_empty() || bytes.iter().all(|b| *b == 0) { return None; }
+    // Keep the display key injective for opaque SSIDs and literal escape prefixes.
+    Some(match std::str::from_utf8(bytes) {
+        Ok(s) if !s.starts_with("0x") && !s.chars().any(char::is_control) => s.to_owned(),
+        _ => format!("0x{}", bytes.iter().map(|b| format!("{b:02X}")).collect::<String>()),
+    })
+}
+pub(super) fn needs_password(n: &WLAN_AVAILABLE_NETWORK_V2) -> bool {
+    n.bSecurityEnabled.as_bool() && n.dot11DefaultAuthAlgorithm != DOT11_AUTH_ALGO_OWE
+}
+fn select_adapter(rows: &[WLAN_INTERFACE_INFO]) -> Option<WLAN_INTERFACE_INFO> {
+    rows.iter().find(|r| r.isState == wlan_interface_state_connected).or_else(|| rows.iter().find(|r| r.isState != wlan_interface_state_not_ready)).or(rows.first()).copied()
 }
 fn merge(mut nets: Vec<WifiNet>) -> Vec<WifiNet> {
     nets.sort_by(|a, b| a.name.cmp(&b.name).then(b.bars.cmp(&a.bars)));
@@ -597,60 +658,81 @@ fn should_scan(wifi_on: Option<bool>, ready: bool, next_scan: Option<Instant>, n
 }
 #[derive(Default)]
 struct Sample {
+    adapter: Option<GUID>,
     last: Option<(GUID, Instant, u64, u64)>,
     next_scan: Option<Instant>,
     kept: Option<super::wifi::Kept>,
 }
 fn read_wifi(wifi_on: Option<bool>, sample: Option<&mut Sample>) -> Option<Wifi> {
-    if wifi_on != Some(true) {
-        if let Some(s) = sample { (s.last, s.next_scan) = (None, None); }
+    if wifi_on == Some(false) {
+        if let Some(s) = sample { *s = Sample::default(); }
         return None;
     }
-    Wlan::open().and_then(|client| {
-        let a = client.adapter()?;
-        let id = a.InterfaceGuid;
-        let connected = a.isState == wlan_interface_state_connected;
-        let link = client.current(&id);
-        let current = connection(connected, link);
-        let Some(sample) = sample else { return current };
-        let mut wifi = current.unwrap_or_default();
-        let now = Instant::now();
-        if connected {
-            let (ip, about) = super::wifi::about(&client, &id, link.as_ref(), &mut sample.kept);
-            (wifi.ip, wifi.about) = (ip, Some(Box::new(about)));
-            let mut row = MIB_IF_ROW2::default();
-            // SAFETY: LUID lấy từ đúng GUID, row có đủ chỗ cho kết quả.
-            if unsafe { ConvertInterfaceGuidToLuid(&id, &mut row.InterfaceLuid).is_ok() && GetIfEntry2(&mut row).is_ok() }
-                && let Some((prev, t, down, up)) = sample.last.replace((id, now, row.InOctets, row.OutOctets))
-                && prev == id
-            {
-                let seconds = now.duration_since(t).as_secs_f64();
-                (wifi.down, wifi.up) = (rate(down, row.InOctets, seconds), rate(up, row.OutOctets, seconds));
-            }
-        } else {
-            (sample.last, sample.kept) = (None, None);
+    let unavailable = |issue| Some(Wifi { issue: Some(issue), ..Default::default() });
+    let client = match Wlan::open() {
+        Ok(client) => client,
+        // The WLAN service is often stopped on PCs without Wi-Fi. That is not a fault to report.
+        Err(issue) => return unavailable(if has_wifi_card() { issue } else { WifiIssue::NoAdapter }),
+    };
+    let Some(a) = client.adapter() else {
+        return unavailable(client.1.issue.get().unwrap_or(WifiIssue::NoAdapter));
+    };
+    let id = a.InterfaceGuid;
+    let connected = a.isState == wlan_interface_state_connected;
+    let link = if connected { client.current(&id) } else { None };
+    let mut current = connection(connected, link);
+    if let Some(wifi) = &mut current && wifi.name.is_none() {
+        wifi.name = wifi_profile(&id).and_then(|p| p.WlanConnectionProfileDetails().ok()?.GetConnectedSsid().ok())
+            .map(|s| s.to_string_lossy()).filter(|s| !s.is_empty());
+    }
+    let Some(sample) = sample else {
+        let mut wifi = current.or_else(|| wifi_on.is_none().then(Wifi::default))?;
+        wifi.adapter = Some(id.to_u128());
+        return Some(wifi);
+    };
+    let mut wifi = current.unwrap_or_default();
+    wifi.adapter = Some(id.to_u128());
+    let now = Instant::now();
+    if sample.adapter != Some(id) {
+        *sample = Sample { adapter: Some(id), ..Default::default() };
+    }
+    if connected {
+        let (ip, about) = super::wifi::about(&client, &id, link.as_ref(), &mut sample.kept);
+        (wifi.ip, wifi.about) = (ip, Some(Box::new(about)));
+        let mut row = MIB_IF_ROW2::default();
+        // SAFETY: The LUID comes from this adapter and row holds the full result.
+        if unsafe { ConvertInterfaceGuidToLuid(&id, &mut row.InterfaceLuid).is_ok() && GetIfEntry2(&mut row).is_ok() }
+            && let Some((prev, t, down, up)) = sample.last.replace((id, now, row.InOctets, row.OutOctets))
+            && prev == id
+        {
+            let seconds = now.duration_since(t).as_secs_f64();
+            (wifi.down, wifi.up) = (rate(down, row.InOctets, seconds), rate(up, row.OutOctets, seconds));
         }
-        if should_scan(wifi_on, a.isState != wlan_interface_state_not_ready, sample.next_scan, now) {
-            // SAFETY: Yêu cầu quét không có bộ lọc, trên phiên WLAN còn mở khi sóng Wi-Fi đang bật.
-            unsafe { WlanScan(client.0, &id, None, None, None); }
-            sample.next_scan = Some(
-                sample.next_scan.filter(|t| now.duration_since(*t) < Duration::from_secs(15)).unwrap_or(now) + Duration::from_secs(15),
-            );
-        }
-        wifi.others = merge(
-            client.networks(&id).iter().filter(|n| n.dwFlags & WLAN_AVAILABLE_NETWORK_CONNECTED == 0).filter_map(|n| {
-                let name = ssid(&n.dot11Ssid)?;
-                (Some(&name) != wifi.name.as_ref()).then(|| WifiNet {
-                    name,
-                    bars: wifi_bars(n.wlanSignalQuality),
-                    known: known(n),
-                    locked: n.bSecurityEnabled.as_bool(),
-                    account: super::wifi::lock(n).is_none(),
-                })
-            }).collect(),
+    } else {
+        (sample.last, sample.kept) = (None, None);
+    }
+    let nets = if client.1.issue.get() == Some(WifiIssue::Location) { vec![] } else { client.networks(&id) };
+    if client.1.issue.get().is_none() && should_scan(wifi_on, a.isState != wlan_interface_state_not_ready, sample.next_scan, now) {
+        // SAFETY: The WLAN session is live and no filter pointers are passed.
+        client.1.check("WlanScan", unsafe { WlanScan(client.0, &id, None, None, None) });
+        sample.next_scan = Some(
+            sample.next_scan.filter(|t| now.duration_since(*t) < Duration::from_secs(15)).unwrap_or(now) + Duration::from_secs(15),
         );
-        Some(wifi)
-    })
+    }
+    wifi.others = merge(
+        nets.iter().filter(|n| n.dwFlags & WLAN_AVAILABLE_NETWORK_CONNECTED == 0).filter_map(|n| {
+            let name = ssid(&n.dot11Ssid)?;
+            (Some(&name) != wifi.name.as_ref()).then(|| WifiNet {
+                name,
+                bars: wifi_bars(n.wlanSignalQuality),
+                known: known(n),
+                locked: needs_password(n),
+                account: super::wifi::lock(n).is_none(),
+            })
+        }).collect(),
+    );
+    wifi.issue = client.1.issue.get();
+    Some(wifi)
 }
 
 fn kind(code: u32) -> DeviceKind {
@@ -891,7 +973,10 @@ impl HeadsetTracker {
     }
 }
 
+mod gatt_battery;
+
 enum HeadsetJob {
+    Gatt(gatt_battery::Readings),
     Controller,
     Bt(BtChange),
     Stop,
@@ -987,23 +1072,6 @@ fn watch_headset_devices(
     Ok(watcher)
 }
 
-fn controller_batteries() -> Vec<DeviceBattery> {
-    let Ok(pads) = Pad::RawGameControllers() else { return vec![] };
-    pads.into_iter().filter_map(|pad| {
-        let id = pad.NonRoamableId().ok()?.to_string_lossy();
-        let name = pad.DisplayName().unwrap_or_default().to_string_lossy();
-        let report = pad.TryGetBatteryReport().ok();
-        let percent = report.as_ref().and_then(|r| {
-            let full = i64::from(r.FullChargeCapacityInMilliwattHours().ok()?.Value().ok()?);
-            let left = i64::from(r.RemainingCapacityInMilliwattHours().ok()?.Value().ok()?);
-            (full > 0 && (0..=full).contains(&left)).then(|| ((left * 100 + full / 2) / full) as u8)
-        });
-        let charging = report.is_some_and(|r| r.Status() == Ok(windows::System::Power::BatteryStatus::Charging));
-        let name = if name.is_empty() { pilune_core::t!("Tay cầm", "Controller").into() } else { name };
-        Some(DeviceBattery { id: format!("pad:{id}"), name, kind: DeviceKind::Gamepad, percent, charging })
-    }).collect()
-}
-
 /// Mức pin Windows ghi trên nút PnP của thiết bị vừa nối. Chỉ hỏi một lần, để không phải theo dõi nút PnP suốt ngày.
 fn saved_level(container: &str) -> Option<u8> {
     let keys: Vec<HSTRING> = ["System.Devices.ContainerId", BATTERY, LIFE].map(HSTRING::from).into();
@@ -1015,9 +1083,9 @@ fn saved_level(container: &str) -> Option<u8> {
     })
 }
 
-fn connected_batteries(devices: &[Info], paired: &[BtDevice]) -> Vec<DeviceBattery> {
+fn connected_batteries(devices: &[Info], paired: &[BtDevice], pads: &mut crate::gamepad::Reader) -> Vec<DeviceBattery> {
     let mut list: Vec<_> = paired.iter().filter(|d| d.connected).map(|d| DeviceBattery {
-        id: d.id.clone(), name: d.name.clone(), kind: d.kind, percent: d.battery, charging: false,
+        id: d.id.clone(), name: d.name.clone(), kind: d.kind, percent: d.battery, level: None, charging: false,
     }).collect();
     for info in devices {
         let endpoint = info.Kind() == Ok(DeviceInformationKind::AssociationEndpoint);
@@ -1048,9 +1116,9 @@ fn connected_batteries(devices: &[Info], paired: &[BtDevice]) -> Vec<DeviceBatte
             Some(0x4d36e96c) => DeviceKind::Headphones,
             _ => DeviceKind::Other,
         };
-        list.push(DeviceBattery { id, name, kind, percent: Some(percent), charging });
+        list.push(DeviceBattery { id, name, kind, percent: Some(percent), level: None, charging });
     }
-    list.extend(controller_batteries());
+    pads.merge_into(&mut list);
     list
 }
 
@@ -1075,6 +1143,8 @@ fn run_headset_watcher(tx: Sender<HeadsetJob>, rx: Receiver<HeadsetJob>, emit: E
     }
     let mut added = None;
     let mut removed = None;
+    let mut hid_watch = None;
+    let mut pads = crate::gamepad::Reader::new();
     if levels {
         let connected = HSTRING::from("System.Devices.Connected:=System.StructuredQueryType.Boolean#True");
         if let Ok(w) = watch_headset_devices(connected, DeviceInformationKind::DeviceContainer, &tx_shared, true) {
@@ -1093,18 +1163,34 @@ fn run_headset_watcher(tx: Sender<HeadsetJob>, rx: Receiver<HeadsetJob>, emit: E
         };
         added = Pad::RawGameControllerAdded(&notify()).ok();
         removed = Pad::RawGameControllerRemoved(&notify()).ok();
-        if watchers.is_empty() { report(controller_batteries()); }
+        let tx_hid = Arc::downgrade(&tx_shared);
+        hid_watch = crate::gamepad::watch_hid(move || {
+            if let Some(tx) = tx_hid.upgrade() { let _ = tx.send(HeadsetJob::Controller); }
+        });
+        if watchers.is_empty() {
+            let mut list = Vec::new();
+            pads.merge_into(&mut list);
+            report(list);
+        }
     }
 
     let mut devices: Vec<Info> = Vec::new();
     let mut tracker = HeadsetTracker::default();
+    let mut gatt = gatt_battery::Fallback::default();
     let mut reported = None;
     let mut pending = watchers.len();
     let mut dirty = false;
     let mut flush_at: Option<Instant> = None;
 
     loop {
-        let msg = match (pending == 0 && dirty).then_some(flush_at).flatten() {
+        let next_at = [
+            (pending == 0 && dirty).then_some(flush_at).flatten(),
+            (levels && pending == 0).then(|| pads.next_poll()).flatten(),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
+        let msg = match next_at {
             Some(at) => match rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
                 Ok(job) => Some(job),
                 Err(RecvTimeoutError::Timeout) => None,
@@ -1119,7 +1205,13 @@ fn run_headset_watcher(tx: Sender<HeadsetJob>, rx: Receiver<HeadsetJob>, emit: E
         if let Some(job) = msg {
             match job {
                 HeadsetJob::Stop => break,
+                HeadsetJob::Gatt(readings) => {
+                    gatt.complete(readings);
+                    dirty = true;
+                    flush_at.get_or_insert(now);
+                }
                 HeadsetJob::Controller => {
+                    pads.on_hotplug();
                     dirty = true;
                     flush_at = Some(now + HEADSET_BATCH);
                 }
@@ -1161,13 +1253,17 @@ fn run_headset_watcher(tx: Sender<HeadsetJob>, rx: Receiver<HeadsetJob>, emit: E
                     }
                 },
             }
+        } else if levels && pending == 0 && !dirty && pads.next_poll().is_some_and(|at| now >= at) {
+            dirty = true;
+            flush_at = Some(now);
         }
         if pending == 0 && dirty && flush_at.is_some_and(|at| Instant::now() >= at) {
             dirty = false;
             flush_at = None;
             let list = build_bluetooth(&devices, ControlPage::Bluetooth);
             if levels {
-                let on = connected_batteries(&devices, &list);
+                let mut on = connected_batteries(&devices, &list, &mut pads);
+                gatt.fill(&mut on, &tx_shared);
                 emit_if_changed(&mut reported, on, report);
             } else {
                 for (id, mut h) in tracker.observe(&list) {
@@ -1178,6 +1274,7 @@ fn run_headset_watcher(tx: Sender<HeadsetJob>, rx: Receiver<HeadsetJob>, emit: E
         }
     }
 
+    drop(hid_watch);
     if let Some(token) = added { let _ = Pad::RemoveRawGameControllerAdded(token); }
     if let Some(token) = removed { let _ = Pad::RemoveRawGameControllerRemoved(token); }
     for w in watchers {
@@ -1190,6 +1287,72 @@ fn run_headset_watcher(tx: Sender<HeadsetJob>, rx: Receiver<HeadsetJob>, emit: E
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wifi_regression_denied() {
+        let fake = |code| {
+            let errors = WlanErrors::default();
+            errors.check("WlanGetAvailableNetworkList2", code);
+            errors.issue.get()
+        };
+        assert_eq!(fake(5), Some(WifiIssue::Location));
+        assert_eq!(fake(0), None);
+    }
+
+    #[test]
+    fn wifi_errors_are_specific_to_the_operation() {
+        for (api, rc, expected) in [
+            ("WlanQueryInterface(current)", 5, WifiIssue::Location),
+            ("WlanGetNetworkBssList", 5, WifiIssue::Location),
+            ("WlanScan", 5, WifiIssue::Location),
+            ("WlanEnumInterfaces", 5, WifiIssue::Unavailable),
+            ("WlanOpenHandle", 1058, WifiIssue::Service),
+            ("WlanGetAvailableNetworkList2", 123456, WifiIssue::Unavailable),
+        ] {
+            let errors = WlanErrors::default();
+            assert!(!errors.check(api, rc));
+            assert_eq!(errors.issue.get(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn a_brief_scan_failure_is_not_shown() {
+        for api in ["WlanScan", "WlanGetNetworkBssList", "WlanQueryInterface(current)"] {
+            let errors = WlanErrors::default();
+            assert!(!errors.check(api, 170));
+            assert_eq!(errors.issue.get(), None, "{api}");
+        }
+    }
+
+    #[test]
+    fn wifi_regression_service() {
+        let errors = WlanErrors::default();
+        errors.check("WlanOpenHandle", 1062);
+        assert_eq!(errors.issue.get(), Some(WifiIssue::Service));
+    }
+
+    #[test]
+    fn wifi_regression_identity() {
+        let mut id = DOT11_SSID { uSSIDLength: 1, ..Default::default() };
+        id.ucSSID[0] = 255;
+        let first = ssid(&id);
+        id.ucSSID[0] = 254;
+        assert!(first != ssid(&id));
+    }
+
+    #[test]
+    fn wifi_regression_ready_adapter() {
+        let mut rows = [WLAN_INTERFACE_INFO::default(); 2];
+        rows[0].isState = wlan_interface_state_not_ready;
+        rows[1].isState = wlan_interface_state_disconnected;
+        assert!(select_adapter(&rows).unwrap().isState == wlan_interface_state_disconnected);
+    }
+
+    #[test]
+    fn wifi_regression_owe() {
+        let n = WLAN_AVAILABLE_NETWORK_V2 { dot11DefaultAuthAlgorithm: DOT11_AUTH_ALGO_OWE, bSecurityEnabled: true.into(), ..Default::default() };
+        assert!(!needs_password(&n));
+    }
     /// Windows từ chối câu lọc sai mà mã thì chỉ thấy "không có thiết bị nào", nên phải hỏi Windows thật.
     #[test]
     fn windows_accepts_the_device_query() {

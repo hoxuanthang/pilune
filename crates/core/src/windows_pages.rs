@@ -32,7 +32,7 @@ pub struct WindowsPage {
 
 impl WindowsPage {
     pub fn name(&self) -> &'static str {
-        crate::t!(self.vi, self.en)
+        crate::lang::label(self.vi, self.en)
     }
 
     pub fn alternate_name(&self) -> &'static str {

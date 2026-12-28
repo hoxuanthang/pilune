@@ -1130,12 +1130,8 @@ fn typing_badge(code: &str, vietnamese: bool) -> Node<Action> {
 
 fn tray_pin_cell(t: &TrayIcon) -> Node<Action> {
     let zero_rect = Rect { x: 0, y: 0, w: 0, h: 0 };
-    let (image, tip) = match t.vietnamese() {
-        Some(true) => (typing_badge("VI", true), t!("Đang gõ tiếng Việt, bấm để chuyển sang tiếng Anh", "Typing in Vietnamese, click for English")),
-        Some(false) => (typing_badge("EN", false), t!("Đang gõ tiếng Anh, bấm để chuyển sang tiếng Việt", "Typing in English, click for Vietnamese")),
-        None => (super::tray_image(t, TRAY_ICON_MAX), t.tip.as_str()),
-    };
-    row([image])
+    let tip = t.tip.as_str();
+    row([super::tray_image(t, TRAY_ICON_MAX)])
         .size(28.0, 28.0)
         .radius(8.0)
         .hover(WHITE.alpha(0.14))

@@ -469,6 +469,7 @@ fn find_unit(prefer_cat: usize, raw: &str) -> Option<(usize, usize)> {
                     return Some((c, i));
                 }
             } else if unit.sym.to_lowercase() == lower || unit.aliases.contains(&lower.as_str())
+                || (crate::lang::active() > 1 && unit.name.to_lowercase() == lower)
                 || CATEGORIES.vi[c].units[i].name.to_lowercase() == lower
                 || CATEGORIES.en[c].units[i].name.to_lowercase() == lower {
                 return Some((c, i));

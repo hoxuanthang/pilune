@@ -31,7 +31,7 @@ macro_rules! t {
         let label = pilune_core::t!($vi, $en);
         INDEX.with_borrow_mut(|index| {
             if let Some(index) = index {
-                index.insert(label, pilune_core::t!($en, $vi));
+                index.insert(label, if pilune_core::lang::english() { $vi } else { $en });
             }
         });
         label
@@ -108,18 +108,19 @@ pub fn settings(cx: &Cx, s: &Settings) -> N {
         match s.plugin {
             Some(id) => format!("{:?}/{id}", s.tab),
             // Đổi nhóm trong kho thì danh sách mới bắt đầu lại từ đầu.
+            None if s.tab == Tab::Bar && !s.arrange => "Bar/style".into(),
             None if s.tab == Tab::Bar && !s.query.trim().is_empty() => "Bar/tìm".into(),
             None if s.tab == Tab::Bar => format!("Bar/{}", s.group.map_or("", Group::name)),
             None if s.tab == Tab::Clock && s.mail.step != MailStep::List => format!("Clock/{:?}", s.mail.step),
             None if s.tab == Tab::Pill => {
-                if s.pill_behavior { "Pill/behavior".into() } else { "Pill/tiles".into() }
+                if s.arrange { "Pill/tiles".into() } else { "Pill/style".into() }
             }
             None if s.tab == Tab::Look && s.catalog_open => "Look/catalog".into(),
             None if s.tab == Tab::Walls => format!("Walls/{:?}", s.wall),
             None => format!("{:?}", s.tab),
         }
     };
-    let main: Vec<N> = if !searching && s.tab == Tab::Pill && !s.pill_behavior {
+    let main: Vec<N> = if !searching && s.tab == Tab::Pill && s.arrange {
         vec![pill_editor(cx, s, win_h - HEAD_H).key(Key::at("settings-page", page), motion)]
     } else if !searching && s.tab == Tab::Look && s.catalog_open {
         vec![theme_catalog_page(cx, s, win_h - HEAD_H).key(Key::at("settings-page", page), motion)]
@@ -128,7 +129,7 @@ pub fn settings(cx: &Cx, s: &Settings) -> N {
     } else {
         // Mô hình của thanh đứng yên ở trên, nên thêm bớt gì trong kho bên dưới cũng thấy ngay.
         let (model, model_h) = match s.tab {
-            Tab::Bar if !searching => {
+            Tab::Bar if !searching && s.arrange => {
                 let (store, h) = store_head(s);
                 (Some(col([model(cx, s), store])), MODEL_H + h)
             }
@@ -166,7 +167,7 @@ pub fn settings(cx: &Cx, s: &Settings) -> N {
             }
         }
         let body = col(rows)
-            .pad(PAD, 2.0, PAD, PAD)
+            .pad(PAD, 8.0, PAD, PAD)
             .w(Len::Px(win_w - SIDE_W))
             .h(Len::Px(win_h - HEAD_H - model_h))
             .scroll()
@@ -184,7 +185,7 @@ pub fn settings(cx: &Cx, s: &Settings) -> N {
         model.into_iter().chain([body]).collect()
     };
     let page: Vec<N> = std::iter::once(head(cx, s, !changes.is_empty())).chain(main).collect();
-    row([side(cx, s, win_h), col(page).w(Len::Px(win_w - SIDE_W)).h(Len::Px(win_h))])
+    row([side(s, win_h), col(page).w(Len::Px(win_w - SIDE_W)).h(Len::Px(win_h))])
         .align(Align::Start)
         .size(win_w, win_h)
         .fill(Fill::Down(vec![(0.0, theme.top), (300.0, theme.surface.window_bottom)]))
@@ -216,27 +217,26 @@ fn parent(tab: Tab) -> Option<Tab> {
         Tab::Plugins => Some(Tab::Bar),
         Tab::Sort => Some(Tab::Memory),
         Tab::Ai => Some(Tab::Apps),
-        Tab::About => Some(Tab::Privacy),
         _ => None,
     }
 }
 
 fn link(tab: Tab) -> N {
-    row([icon(tab_icon(tab), 18.), words(tab.name(), ""), icon("f-chevron-right", 15.)])
-        .gap(10.).size(W, 44.).pad(14., 0., 14., 0.).radius(12.).bg(TILE).hover(HOVER)
+    row([icon(tab_icon(tab), 18.), words(tab.name(), tab.about()), icon("f-chevron-right", 15.)])
+        .gap(12.).align(Align::Center).size(W, 54.).pad(14., 0., 14., 0.).radius(12.).bg(TILE).hover(HOVER)
         .button(tab.name(), act(Do::Open(tab)))
 }
 
-fn side(cx: &Cx, s: &Settings, win_h: f32) -> N {
+fn side(s: &Settings, win_h: f32) -> N {
     const H: f32 = 35.0;
     const TITLE_H: f32 = 48.0;
     const FIND_H: f32 = 44.0;
     let searching = !s.find.trim().is_empty();
     let sections = [
-        ("", &s.tabs()[..usize::from(s.hello)]),
-        (t!("Giao diện", "Appearance"), &[Tab::Bar, Tab::Look, Tab::Walls, Tab::Pill][..]),
+        ("", &[Tab::Hello][..]),
+        (t!("Giao diện", "Appearance"), &[Tab::Bar, Tab::Pill, Tab::Look, Tab::Walls][..]),
         (t!("Hằng ngày", "Everyday"), &[Tab::Apps, Tab::Music, Tab::Alerts, Tab::Clock, Tab::Start][..]),
-        (t!("Hệ thống", "System"), &[Tab::Memory, Tab::Privacy][..]),
+        (t!("Hệ thống", "System"), &[Tab::Memory, Tab::Privacy, Tab::About][..]),
     ];
     let mut tabs = Vec::new();
     let mut need_h = 0.;
@@ -279,10 +279,7 @@ fn side(cx: &Cx, s: &Settings, win_h: f32) -> N {
         .pad(10.0, 0.0, 10.0, 0.0)
         .bg(BLACK.alpha(0.35))
         .radius(10.0);
-    let name = &cx.app.name;
-    let who = if name.is_empty() { "Pilune".to_string() } else { name.clone() };
-    let footer = if win_h < 550. { 0. } else { 32. };
-    let tabs_h = (win_h - TITLE_H - FIND_H - footer - 6.).max(H);
+    let tabs_h = (win_h - TITLE_H - FIND_H - 6.).max(H);
     let nav = stack([row([mark]).pad(0.0, top, 0.0, 0.0), col(tabs)]);
     let nav = if need_h > tabs_h {
         col([nav]).w(Len::Px(SIDE_W - 24.0)).h(Len::Px(tabs_h)).scroll().key(Key::of("settings-side"), Motion::Slide)
@@ -294,11 +291,6 @@ fn side(cx: &Cx, s: &Settings, win_h: f32) -> N {
         row([text(t!("Cài đặt", "Settings"), 16.0, 600)]).h(Len::Px(TITLE_H)).pad(11.0, 0.0, 0.0, 0.0),
         row([find_box]).h(Len::Px(FIND_H)).align(Align::Start),
         nav,
-        if footer > 0. {
-            row([ellipsis(who, 13.0, 500).color(MUTED)]).h(Len::Px(footer)).pad(11., 0., 11., 0.)
-        } else {
-            row([])
-        },
     ])
     .pad(12.0, 0.0, 12.0, 0.0)
     .w(Len::Px(SIDE_W))
@@ -330,14 +322,19 @@ fn head(cx: &Cx, s: &Settings, changed: bool) -> N {
             }
         }
     };
-    kids.push(ellipsis(name, 20.0, 600).grow());
-    if s.find.trim().is_empty() && s.tab == Tab::Pill {
+    let mut title = vec![ellipsis(name, 20.0, 600)];
+    if s.find.trim().is_empty() && !s.catalog_open && s.plugin.is_none() {
+        title.push(ellipsis(s.tab.about(), 13.0, 500).color(MUTED));
+    }
+    kids.push(col(title).grow());
+    if s.find.trim().is_empty() && matches!(s.tab, Tab::Bar | Tab::Pill) {
+        let arrange = if s.tab == Tab::Bar { t!("Tiện ích", "Widgets") } else { t!("Sắp xếp ô", "Arrange tiles") };
         kids.push(segments(
             cx,
-            t!("Trang Pill", "Pill page"),
+            t!("Phần của trang", "Page section"),
             &[
-                (t!("Sắp xếp ô", "Arrange tiles"), !s.pill_behavior, act(Do::PillMode(false))),
-                (t!("Cách hoạt động", "Behavior"), s.pill_behavior, act(Do::PillMode(true))),
+                (t!("Kiểu dáng", "Style"), !s.arrange, act(Do::Arrange(false))),
+                (arrange, s.arrange, act(Do::Arrange(true))),
             ],
         ));
     }
@@ -432,10 +429,10 @@ fn collect_rows(tab: Tab, nodes: &[N], group_name: &str, out: &mut Vec<SettingHi
 fn build_index(cx: &Cx) -> Vec<SettingHit> {
     let mut out = Vec::new();
     for tab in Tab::ALL {
-        let probe = Settings { tab, advanced: true, pill_behavior: tab == Tab::Pill, ..Settings::default() };
+        let probe = Settings { tab, advanced: true, ..Settings::default() };
         let nodes = body(cx, &probe);
         collect_rows(tab, &nodes, "", &mut out);
-        if parent(tab).is_some() || tab == Tab::Walls {
+        if parent(tab).is_some() || matches!(tab, Tab::Walls | Tab::About) {
             out.push(SettingHit { tab, name: tab.name().into(), sub: String::new(), group: String::new() });
         }
         if tab == Tab::Look && !out.iter().any(|h| h.tab == Tab::Look && h.name == t!("Kính mờ", "Frosted glass")) {
@@ -463,7 +460,7 @@ fn ranked_hits(cx: &Cx, query: &str) -> Vec<SettingHit> {
     let mut scored: Vec<(f32, SettingHit)> = rows
         .into_iter()
         .filter_map(|h| {
-            let about = format!("{} {} {}", h.sub, h.group, h.tab.name());
+            let about = format!("{} {} {} {}", h.sub, h.group, h.tab.name(), if h.name == h.tab.name() { h.tab.about() } else { "" });
             let sub = h.sub.split_once(" · ").map_or(h.sub.as_str(), |(_, sub)| sub);
             let other = format!("{} {}", alias(sub), alias(&h.group));
             let synonym = match bare.as_str() {
@@ -472,6 +469,8 @@ fn ranked_hits(cx: &Cx, query: &str) -> Vec<SettingHit> {
                 "an thanh" | "hide bar" => t!("Tự ẩn thanh", "Auto-hide bar"),
                 "google lich" | "lich google" | "google calendar" => t!("Nối thêm lịch", "Add calendar"),
                 "chan thong bao" | "chan app" | "mute app" => t!("Chặn ứng dụng", "Mute app"),
+                "tai tho" | "man hinh khuyet" | "dynamic island" => t!("Dáng của pill", "Pill shape"),
+                q if q.contains("notch") => t!("Dáng của pill", "Pill shape"),
                 "thong bao" | "notifications" => t!("Chỉ hiện thông báo trên pill", "Notifications on the pill only"),
                 _ => "",
             };
@@ -589,10 +588,11 @@ fn advanced(s: &Settings, rows: &mut Vec<N>, extra: impl FnOnce() -> Vec<N>) {
 fn body(cx: &Cx, s: &Settings) -> Vec<N> {
     match s.tab {
         Tab::Hello => hello(cx, s),
-        Tab::Bar => bar(cx, s),
+        Tab::Bar if s.arrange => bar(cx, s),
+        Tab::Bar => bar_style(cx, s),
         Tab::Look => look(cx, s),
         Tab::Walls => walls(cx, s),
-        Tab::Pill => pill(cx, s),
+        Tab::Pill => pill(cx),
         Tab::Music => music(cx),
         Tab::Alerts => alerts(cx, s),
         Tab::Plugins => match s.plugin.and_then(|id| cx.app.widgets.plugins.iter().find(|p| p.id == id)) {
@@ -989,7 +989,7 @@ fn hello(cx: &Cx, s: &Settings) -> Vec<N> {
         (t!("Trỏ vào pill", "Hover over the pill"), t!("Mở bảng chính với nhạc, hẹn giờ, lịch và thông báo", "Open the panel for music, timers, calendar and alerts")),
         (t!("Phím Win", "Win key"), t!("Mở Start để tìm app, dự án và file", "Open Start to find apps, projects and files")),
         ("Alt+Tab", t!("Chuyển nhanh cửa sổ, có hình xem trước và gõ để lọc", "Switch windows with previews and type to filter")),
-        (t!("Bấm phải vào pill", "Right-click the pill"), t!("Mở lại Cài đặt hoặc hiện taskbar của Windows", "Reopen settings or show the Windows taskbar")),
+        (t!("Bấm phải vào pill", "Right-click the pill"), t!("Chỉnh pill và notch, mở Cài đặt hoặc hiện taskbar của Windows", "Edit the pill and notch, open settings or show the Windows taskbar")),
     ]
     .map(|(title, sub)| line(vec![words(title, sub)]).h(Len::Px(48.0)))
     .into();
@@ -1003,11 +1003,95 @@ fn hello(cx: &Cx, s: &Settings) -> Vec<N> {
         .radius(10.0)
         .button(t!("Xong", "Done"), act(Do::Close));
 
-    vec![
-        group("", quick),
+    let mut out = vec![
+        screen_map(cx),
+        title(t!("Bạn muốn chỉnh gì?", "What do you want to change?")).pad(4.0, 0.0, 0.0, 8.0),
+        tiles(vec![
+            goal("k-clock-alarm", t!("Dáng pill hoặc notch", "Pill or notch shape"), t!("Nổi, dính mép, vị trí", "Floating, attached, position"), Do::Open(Tab::Pill)),
+            goal("k-puzzle-piece", t!("Thêm, bớt tiện ích", "Add or remove widgets"), t!("Kéo thả trên thanh", "Drag them on the bar"), Do::Widgets),
+            goal("k-apps-list", t!("Kích cỡ và tự ẩn thanh", "Bar size and hiding"), t!("Chiều cao, trên hoặc dưới", "Height, top or bottom"), Do::Open(Tab::Bar)),
+            goal("k-paint-brush", t!("Màu, chủ đề, cỡ chữ", "Colors, theme, text size"), t!("Cả ngôn ngữ và chuyển động", "Language and motion too"), Do::Open(Tab::Look)),
+            goal("f-alert", t!("Thông báo trên pill", "Alerts on the pill"), t!("Thời gian hiện, chặn app", "Duration, muted apps"), Do::Open(Tab::Alerts)),
+            goal("i-windows11", t!("Phím tắt", "Shortcuts"), t!("Phím Win, Alt+Tab, chụp ảnh", "Win key, Alt+Tab, screenshots"), Do::Open(Tab::Start)),
+        ]),
+        group(t!("Chỉnh nhanh", "Quick settings"), quick),
         group(t!("Bốn thao tác hay dùng", "Four quick actions"), tips),
-        row([done]).w(Len::Px(W)).justify(Align::End),
-    ]
+    ];
+    if s.hello {
+        out.push(row([done]).w(Len::Px(W)).justify(Align::End));
+    }
+    out
+}
+
+/// Một việc hay chỉnh ở trang Tổng quan, bấm là tới đúng chỗ.
+fn goal(image: &'static str, name: &str, sub: &str, to: Do) -> N {
+    row([icon(image, 22.0), words(name, sub), icon("f-chevron-right", 14.0).color(MUTED)])
+        .gap(12.0)
+        .align(Align::Center)
+        .size((W - GAP) * 0.5, 58.0)
+        .pad(14.0, 0.0, 12.0, 0.0)
+        .radius(14.0)
+        .bg(TILE)
+        .hover(HOVER)
+        .button(name, act(to))
+}
+
+/// Màn hình thu nhỏ theo đúng cấu hình đang dùng: bấm vào phần nào thì tới trang chỉnh phần đó.
+fn screen_map(cx: &Cx) -> N {
+    const H: f32 = 172.0;
+    const BAR: f32 = 36.0;
+    let theme = cx.theme();
+    let pill_cx = cx.for_pill();
+    let floating = cx.app.config.pill.shape == BarShape::Floating;
+    let at = |n: N, below: bool| row([n]).size(W, H).justify(Align::Center).align(if below { Align::End } else { Align::Start });
+    let part = |image: &'static str, label: &str, tip: &str, to: Do| {
+        row([icon(image, 16.0), text(label, 13.0, 600)])
+            .gap(7.0)
+            .center()
+            .h(Len::Px(BAR))
+            .pad(12.0, 0.0, 12.0, 0.0)
+            .radius(BAR * 0.5)
+            .hover(CHIP_HOVER)
+            .button(tip, act(to))
+    };
+    let island = |kids: Vec<N>| {
+        let n = row(kids).h(Len::Px(BAR)).radius(BAR * 0.5);
+        if floating { n.fill(Fill::Fade(vec![(0.0, theme.top), (1.0, theme.deep)])) } else { n }
+    };
+    let wall = match &theme.backdrop {
+        Some(p) => Fill::Pic(p.clone()),
+        None => Fill::Down(vec![(0.0, theme.top), (H, theme.deep)]),
+    };
+    let left = island(vec![
+        part("i-windows11", "Start", t!("Chỉnh Start và phím tắt", "Edit Start and shortcuts"), Do::Open(Tab::Start)),
+        part("k-apps", t!("Ứng dụng", "Apps"), t!("Chỉnh ứng dụng trên thanh", "Edit apps on the bar"), Do::Open(Tab::Apps)),
+    ]);
+    let right = island(vec![
+        part("k-puzzle-piece", t!("Tiện ích", "Widgets"), t!("Chỉnh tiện ích trên thanh", "Edit widgets on the bar"), Do::Widgets),
+        part("k-calendar", t!("Giờ", "Clock"), t!("Chỉnh đồng hồ và lịch", "Edit the clock and calendar"), Do::Open(Tab::Clock)),
+    ]);
+    let edge = if floating { 10.0 } else { 0.0 };
+    let ends = row([left, space(), right]).align(Align::Center).size(W, BAR + edge * 2.0).pad(edge, 0.0, edge, 0.0);
+    let ends = if floating {
+        ends
+    } else {
+        ends.fill(match &theme.strip {
+            Some(p) => Fill::Pic(p[usize::from(cx.below())].clone()),
+            None => Fill::Color(BLACK.alpha(0.55)),
+        })
+    };
+    let name = if floating { "Pill" } else { "Notch" };
+    let pill = part("k-clock-alarm", name, t!("Chỉnh pill và notch", "Edit the pill and notch"), Do::Open(Tab::Pill)).w(Len::Px(116.0));
+    let pill = if floating {
+        row([pill.bg(theme.deep)]).pad(0.0, edge, 0.0, edge)
+    } else {
+        let square = if pill_cx.below() { Align::End } else { Align::Start };
+        let cap = row([blank(Len::Px(116.0), 14.0).bg(BLACK)]).size(116.0, BAR).align(square);
+        stack([cap, pill.bg(BLACK).radius(13.0)])
+    };
+    let middle = row([part("k-image", t!("Hình nền", "Wallpaper"), t!("Đổi hình nền", "Change the wallpaper"), Do::Open(Tab::Walls)).bg(BLACK.alpha(0.45))]).size(W, H).center();
+    let map = stack([blank(Len::Px(W), H).fill(wall), middle, at(ends, cx.below()), at(pill, pill_cx.below())]);
+    col([map.size(W, H).radius(16.0)]).pad(0.0, 0.0, 0.0, 18.0)
 }
 
 // ---- Thanh ----
@@ -1056,7 +1140,8 @@ fn model(cx: &Cx, s: &Settings) -> N {
 
     let label = s.wheel_preview.filter(|_| cx.app.config.bar.wheel)
         .map_or_else(|| "Pill".to_string(), |v| format!("{v}%"));
-    let pill = row([text(label, 12.0, 600).color(MUTED)]).size(PILL - 8.0, 30.0).center().radius(15.0).bg(BLACK.alpha(0.55));
+    let pill = row([text(label, 12.0, 600).color(MUTED)]).size(PILL - 8.0, 30.0).center().radius(15.0).bg(BLACK.alpha(0.55)).hover(CHIP_HOVER)
+        .button(Tab::Pill.name(), act(Do::Open(Tab::Pill))).tip(Tab::Pill.name());
     let status_in_corner = cx.app.side_of(settings::STATUS_ID).is_none();
     let time = format!("{:02}:{:02}", cx.app.clock.hour, cx.app.clock.minute);
     let corner_slot = if status_in_corner {
@@ -2104,42 +2189,117 @@ fn theme_catalog_page(cx: &Cx, s: &Settings, avail_h: f32) -> N {
         .size(SIZE.0 - SIDE_W, avail_h)
 }
 
+/// Trang Thanh, phần "Kiểu dáng": mọi thứ của thanh trừ tiện ích nằm trên nó.
+fn bar_style(cx: &Cx, s: &Settings) -> Vec<N> {
+    use pilune_core::config::AutoHide;
+    let c = &cx.app.config;
+    let bar = &c.bar;
+    let edge = |name, e: Edge, key| (name, c.bar.position == e, choose("bar", "position", key));
+    let fs_mode = |name, m: FullscreenBar, key| (name, c.bar.fullscreen == m, choose("bar", "fullscreen", key));
+    let hide_mode = |label, value, key| (label, bar.auto_hide == value, choose("bar", "auto_hide", key));
+    let slide_speed = |label, v| (label, bar.slide == v, put("bar", "slide", Value::Int(i64::from(v))));
+    let show_delay = |label, v| (label, bar.reveal_delay == v, put("bar", "reveal_delay", Value::Int(v as i64)));
+    let status_icons = settings::STATUS_ICONS
+        .into_iter()
+        .map(|(id, name)| setting(name, "", onoff(cx, name, bar.shows(id), act(Do::StatusIcon(id)))))
+        .collect();
+    vec![
+        group(
+            t!("Vị trí và kích cỡ", "Position and size"),
+            vec![
+                setting(
+                    t!("Vị trí thanh", "Bar position"),
+                    "",
+                    segments(cx, t!("Vị trí", "Position"), &[edge(t!("Ở trên", "Top"), Edge::Top, "top"), edge(t!("Ở dưới", "Bottom"), Edge::Bottom, "bottom")]),
+                ),
+                size_slider(cx, true, t!("Chiều cao thanh", "Bar height"), 30, 50),
+                size_slider(cx, false, t!("Cỡ biểu tượng ứng dụng", "App icon size"), 16, 32),
+            ],
+        ),
+        group(
+            t!("Tự ẩn", "Auto-hide"),
+            vec![
+                setting(
+                    t!("Tự ẩn thanh", "Auto-hide bar"),
+                    t!("Xét riêng từng màn hình", "Per display"),
+                    segments(
+                        cx,
+                        t!("Tự ẩn", "Auto-hide"),
+                        &[
+                            hide_mode(t!("Không", "Off"), AutoHide::Never, "never"),
+                            hide_mode(t!("Luôn", "Always"), AutoHide::Always, "always"),
+                            hide_mode(t!("Phóng to", "Maximized"), AutoHide::Maximized, "maximized"),
+                            hide_mode(t!("Chạm thanh", "Overlap"), AutoHide::Touching, "touching"),
+                        ],
+                    ),
+                ),
+                setting(
+                    t!("Khi app toàn màn hình", "Fullscreen apps"),
+                    t!("Chạm mép 0,3 giây để trượt thanh ra, không cướp chuột của game", "Touch the edge for 0.3 s to reveal the bar without taking game input"),
+                    segments(
+                        cx,
+                        t!("Toàn màn hình", "Fullscreen"),
+                        &[fs_mode(t!("Ẩn", "Hide"), FullscreenBar::Hidden, "hidden"), fs_mode(t!("Chạm mép", "Edge"), FullscreenBar::EdgeTouch, "edge_touch")],
+                    ),
+                ),
+            ],
+        ),
+        {
+            let mut mouse_rows = vec![toggle(
+                cx,
+                t!("Lăn chuột chỉnh âm lượng", "Scroll for volume"),
+                t!("Trên app đang phát, chỉ chỉnh app đó. Ctrl chỉnh độ sáng, Shift đổi 1%.", "Scroll over a playing app for its volume. Ctrl for brightness, Shift for 1% steps."),
+                bar.wheel,
+                "bar",
+                "wheel",
+            )];
+            push_blank_choice(cx, s, t!("Bấm đôi vào chỗ trống", "Double-click empty space"), false, bar.double_click, &mut mouse_rows);
+            push_blank_choice(cx, s, t!("Bấm giữa vào chỗ trống", "Middle-click empty space"), true, bar.middle_click, &mut mouse_rows);
+            mouse_rows.push(toggle(cx, t!("Góc phải hiện desktop", "Right corner shows desktop"), t!("Bấm lần nữa để trả lại cửa sổ", "Press again to restore windows"), bar.desktop_corner, "bar", "desktop_corner"));
+            group(t!("Chuột trên thanh", "Bar mouse actions"), mouse_rows)
+        },
+        group(t!("Biểu tượng trạng thái", "Status icons"), status_icons),
+        monitor_options(cx, s).unwrap_or_else(|| row([])),
+        group(t!("Khoảng cách và tốc độ", "Spacing and speed"), vec![
+                style_slider(cx, true),
+                style_slider(cx, false),
+                setting(
+                    t!("Tốc độ trượt", "Slide speed"),
+                    "",
+                    segments(
+                        cx,
+                        t!("Trượt", "Slide"),
+                        &[
+                            slide_speed(t!("Tức thì", "Instant"), 0),
+                            slide_speed(t!("Nhanh", "Fast"), 60),
+                            slide_speed(t!("Vừa", "Medium"), 100),
+                            slide_speed(t!("Chậm", "Slow"), 150),
+                        ],
+                    ),
+                ),
+                setting(
+                    t!("Chờ trước khi hiện", "Show delay"),
+                    "",
+                    segments(
+                        cx,
+                        t!("Chờ", "Delay"),
+                        &[
+                            show_delay("0 ms", 0),
+                            show_delay("100 ms", 100),
+                            show_delay("200 ms", 200),
+                            show_delay("500 ms", 500),
+                        ],
+                    ),
+                ),
+            ],
+        ),
+        group(t!("Chỉnh thêm", "More options"), [Tab::Apps, Tab::Clock, Tab::Look].map(|tab| link(tab).bg(WHITE.alpha(0.))).into()),
+    ]
+}
+
 fn look(cx: &Cx, s: &Settings) -> Vec<N> {
     let c = &cx.app.config;
     let g = &c.appearance;
-    let edge = |name, e: Edge, key| (name, c.bar.position == e, choose("bar", "position", key));
-    let fs_mode = |name, m: FullscreenBar, key| (name, c.bar.fullscreen == m, choose("bar", "fullscreen", key));
-    // Chọn đúng mép của thanh thì để pill đi theo thanh, lần sau dời thanh nó cũng dời theo.
-    let stay = |name, v: bool| (name, c.pill.reserve_space == v, put("pill", "reserve_space", Value::Bool(v)));
-    let after = |name, v: u8| (name, c.pill.hide_after == v, put("pill", "hide_after", Value::Int(i64::from(v))));
-    let mut hiding = vec![];
-    if cx.apart() {
-        hiding.push(setting(
-            t!("Khi pill nằm khác mép với thanh", "Pill on opposite edge"),
-            if c.pill.reserve_space {
-                t!("Có chỗ riêng, cửa sổ phóng to không bị che", "Reserve space, keep maximized windows clear")
-            } else {
-                t!("Đè lên ứng dụng rồi thu vào mép, chạm mép để hiện lại", "Overlay apps and hide at the edge. Touch to show")
-            },
-            segments(cx, t!("Khi pill nằm riêng", "Separate pill"), &[stay(t!("Tự ẩn", "Auto-hide"), false), stay(t!("Luôn hiện", "Always show"), true)]),
-        ));
-    }
-    if c.pill_hides() {
-        let times = [after(t!("3 giây", "3 s"), 3), after(t!("5 giây", "5 s"), 5), after(t!("10 giây", "10 s"), 10)];
-        hiding.push(toggle(
-            cx,
-            t!("Luôn hiện khi đang phát nhạc", "Keep visible while music plays"),
-            t!("Pill chỉ thu vào mép khi nhạc dừng", "Hide only when music stops"),
-            c.pill.stay_for_music,
-            "pill",
-            "stay_for_music",
-        ));
-        hiding.push(setting(t!("Có tin mới thì hiện trong", "Show new alerts for"), t!("Rồi pill tự thu vào mép", "Then hide the pill"), segments(cx, t!("Tự ẩn sau", "Hide after"), &times)));
-    }
-    let pill_edge = |name, below: bool| {
-        let key = if below == c.bar_below() { "bar" } else if below { "bottom" } else { "top" };
-        (name, c.pill_below() == below, choose("pill", "edge", key))
-    };
     let size = |name, v: UiSize, key| (name, g.size == v, choose("appearance", "size", key));
     let weight = |name, v: FontWeight, key| (name, g.font_weight == v, choose("appearance", "font_weight", key));
     let feel = |name, v: MotionFeel, key| (name, g.motion == v, choose("appearance", "motion", key));
@@ -2158,47 +2318,38 @@ fn look(cx: &Cx, s: &Settings) -> Vec<N> {
         .hover(WHITE.alpha(0.06))
         .radius(12.0)
         .button(t!("Xem thử chuyển động", "Preview motion"), act(Do::PreviewMotion));
-    use pilune_core::config::{AutoHide, Language};
-    let bar = &c.bar;
+    use pilune_core::config::Language;
     let language = |label, value, key| (label, c.appearance.language == value, choose("appearance", "language", key));
-    let hide_mode = |label, value, key| (label, bar.auto_hide == value, choose("bar", "auto_hide", key));
-    let slide_speed = |label, v| (label, bar.slide == v, put("bar", "slide", Value::Int(i64::from(v))));
-    let show_delay = |label, v| (label, bar.reveal_delay == v, put("bar", "reveal_delay", Value::Int(v as i64)));
-    let status_icons = settings::STATUS_ICONS
-        .into_iter()
-        .map(|(id, name)| setting(name, "", onoff(cx, name, bar.shows(id), act(Do::StatusIcon(id)))))
-        .collect();
     let mut rows = vec![
-        group(
-            t!("Kích thước và tự ẩn", "Size and auto-hide"),
-            vec![
-                size_slider(cx, true, t!("Chiều cao thanh", "Bar height"), 30, 50),
-                size_slider(cx, false, t!("Cỡ biểu tượng ứng dụng", "App icon size"), 16, 32),
-                setting(
-                    t!("Tự ẩn thanh", "Auto-hide bar"),
-                    t!("Xét riêng từng màn hình", "Per display"),
-                    segments(
-                        cx,
-                        t!("Tự ẩn", "Auto-hide"),
-                        &[
-                            hide_mode(t!("Không", "Off"), AutoHide::Never, "never"),
-                            hide_mode(t!("Luôn", "Always"), AutoHide::Always, "always"),
-                            hide_mode(t!("Phóng to", "Maximized"), AutoHide::Maximized, "maximized"),
-                            hide_mode(t!("Chạm thanh", "Overlap"), AutoHide::Touching, "touching"),
-                        ],
-                    ),
-                ),
-            ],
-        ),
         theme_presets_group(cx),
         group("", vec![toggle(
             cx, t!("Đổi màu theo ứng dụng", "Match active app"), t!("Thanh lấy màu từ icon của app đang mở", "Use the active app icon color for the bar"),
             cx.app.config.color.follow_app, "color", "follow_app",
         )]),
-        if hiding.is_empty() { row([]) } else { group(if cx.apart() { t!("Pill đứng riêng", "Separate pill") } else { "Pill" }, hiding) },
         group(
             t!("Cỡ và chữ", "Size and text"),
             vec![
+                {
+                    let main = setting(
+                        t!("Ngôn ngữ", "Language"),
+                        t!("Theo Windows thì chọn theo danh sách ngôn ngữ của máy", "Windows follows your PC's language list"),
+                        segments(cx, "ngon-ngu", &[
+                            language("Windows", Language::Auto, "auto"),
+                            language("Tiếng Việt", Language::Vi, "vi"),
+                            language("English", Language::En, "en"),
+                        ]),
+                    );
+                    let extra = pilune_core::lang::LANGUAGES;
+                    if extra.is_empty() {
+                        main
+                    } else {
+                        let rows = extra.iter().enumerate().map(|(i, &(code, name))| {
+                            let option = language(name, Language::Other(i as u8 + 2), code);
+                            setting("", "", segments(cx, code, &[option]))
+                        });
+                        col(std::iter::once(main).chain(rows).collect::<Vec<_>>())
+                    }
+                },
                 setting(
                     t!("Cỡ giao diện", "UI size"),
                     t!("Đổi cỡ thanh, bảng, thẻ và vùng làm việc", "Resize the bar and panels"),
@@ -2234,94 +2385,6 @@ fn look(cx: &Cx, s: &Settings) -> Vec<N> {
         tweak_group(cx, s),
         my_themes_group(cx, s),
         share_group(cx, s),
-        monitor_options(cx, s).unwrap_or_else(|| row([])),
-        group(
-            t!("Thanh và pill", "Bar and pill"),
-            vec![
-                shapes(cx),
-                setting(
-                    t!("Ngôn ngữ", "Language"),
-                    t!("Theo Windows thì chọn theo danh sách ngôn ngữ của máy", "Windows follows your PC's language list"),
-                    segments(
-                        cx,
-                        "ngon-ngu",
-                        &[
-                            language("Windows", Language::Auto, "auto"),
-                            language("Tiếng Việt", Language::Vi, "vi"),
-                            language("English", Language::En, "en"),
-                        ],
-                    ),
-                ),
-                setting(
-                    t!("Vị trí thanh", "Bar position"),
-                    "",
-                    segments(cx, t!("Vị trí", "Position"), &[edge(t!("Ở trên", "Top"), Edge::Top, "top"), edge(t!("Ở dưới", "Bottom"), Edge::Bottom, "bottom")]),
-                ),
-                setting(
-                    t!("Vị trí pill", "Pill position"),
-                    if cx.apart() { t!("Đứng riêng, lời bài hát có chỗ rộng hơn", "Separate for more lyric space") } else { t!("Nằm giữa thanh", "Center on bar") },
-                    segments(cx, t!("Vị trí pill", "Pill position"), &[pill_edge(t!("Ở trên", "Top"), false), pill_edge(t!("Ở dưới", "Bottom"), true)]),
-                ),
-                toggle(cx, t!("Góc phải hiện desktop", "Right corner shows desktop"), t!("Bấm lần nữa để trả lại cửa sổ", "Press again to restore windows"), bar.desktop_corner, "bar", "desktop_corner"),
-
-                setting(
-                    t!("Khi app toàn màn hình", "Fullscreen apps"),
-                    t!("Chạm mép 0,3 giây để trượt thanh ra, không cướp chuột của game", "Touch the edge for 0.3 s to reveal the bar without taking game input"),
-                    segments(
-                        cx,
-                        t!("Toàn màn hình", "Fullscreen"),
-                        &[fs_mode(t!("Ẩn", "Hide"), FullscreenBar::Hidden, "hidden"), fs_mode(t!("Chạm mép", "Edge"), FullscreenBar::EdgeTouch, "edge_touch")],
-                    ),
-                ),
-            ],
-        ),
-        group(t!("Khoảng cách và tốc độ", "Spacing and speed"), vec![
-                style_slider(cx, true),
-                style_slider(cx, false),
-                setting(
-                    t!("Tốc độ trượt", "Slide speed"),
-                    "",
-                    segments(
-                        cx,
-                        t!("Trượt", "Slide"),
-                        &[
-                            slide_speed(t!("Tức thì", "Instant"), 0),
-                            slide_speed(t!("Nhanh", "Fast"), 60),
-                            slide_speed(t!("Vừa", "Medium"), 100),
-                            slide_speed(t!("Chậm", "Slow"), 150),
-                        ],
-                    ),
-                ),
-                setting(
-                    t!("Chờ trước khi hiện", "Show delay"),
-                    "",
-                    segments(
-                        cx,
-                        t!("Chờ", "Delay"),
-                        &[
-                            show_delay("0 ms", 0),
-                            show_delay("100 ms", 100),
-                            show_delay("200 ms", 200),
-                            show_delay("500 ms", 500),
-                        ],
-                    ),
-                ),
-            ],
-        ),
-        {
-            let mut mouse_rows = vec![toggle(
-                cx,
-                t!("Lăn chuột chỉnh âm lượng", "Scroll for volume"),
-                t!("Trên app đang phát, chỉ chỉnh app đó. Ctrl chỉnh độ sáng, Shift đổi 1%.", "Scroll over a playing app for its volume. Ctrl for brightness, Shift for 1% steps."),
-                bar.wheel,
-                "bar",
-                "wheel",
-            )];
-            push_blank_choice(cx, s, t!("Bấm đôi vào chỗ trống", "Double-click empty space"), false, bar.double_click, &mut mouse_rows);
-            push_blank_choice(cx, s, t!("Bấm giữa vào chỗ trống", "Middle-click empty space"), true, bar.middle_click, &mut mouse_rows);
-            group(t!("Chuột trên thanh", "Bar mouse actions"), mouse_rows)
-        },
-        group(t!("Biểu tượng trạng thái", "Status icons"), status_icons),
         group(
             t!("Chuyển động", "Motion"),
             vec![
@@ -2825,12 +2888,53 @@ fn about_tile(cx: &Cx, picked: Option<WidgetId>) -> N {
     base(kids)
 }
 
-fn pill(cx: &Cx, _s: &Settings) -> Vec<N> {
+fn pill(cx: &Cx) -> Vec<N> {
     let c = &cx.app.config;
+    // Chọn đúng mép của thanh thì để pill đi theo thanh, lần sau dời thanh nó cũng dời theo.
+    let stay = |name, v: bool| (name, c.pill.reserve_space == v, put("pill", "reserve_space", Value::Bool(v)));
+    let after = |name, v: u8| (name, c.pill.hide_after == v, put("pill", "hide_after", Value::Int(i64::from(v))));
+    let mut hiding = vec![];
+    if cx.apart() {
+        hiding.push(setting(
+            t!("Khi pill nằm khác mép với thanh", "Pill on opposite edge"),
+            if c.pill.reserve_space {
+                t!("Có chỗ riêng, cửa sổ phóng to không bị che", "Reserve space, keep maximized windows clear")
+            } else {
+                t!("Đè lên ứng dụng rồi thu vào mép, chạm mép để hiện lại", "Overlay apps and hide at the edge. Touch to show")
+            },
+            segments(cx, t!("Khi pill nằm riêng", "Separate pill"), &[stay(t!("Tự ẩn", "Auto-hide"), false), stay(t!("Luôn hiện", "Always show"), true)]),
+        ));
+    }
+    if c.pill_hides() {
+        let times = [after(t!("3 giây", "3 s"), 3), after(t!("5 giây", "5 s"), 5), after(t!("10 giây", "10 s"), 10)];
+        hiding.push(toggle(
+            cx,
+            t!("Luôn hiện khi đang phát nhạc", "Keep visible while music plays"),
+            t!("Pill chỉ thu vào mép khi nhạc dừng", "Hide only when music stops"),
+            c.pill.stay_for_music,
+            "pill",
+            "stay_for_music",
+        ));
+        hiding.push(setting(t!("Có tin mới thì hiện trong", "Show new alerts for"), t!("Rồi pill tự thu vào mép", "Then hide the pill"), segments(cx, t!("Tự ẩn sau", "Hide after"), &times)));
+    }
+    let pill_edge = |name, below: bool| {
+        let key = if below == c.bar_below() { "bar" } else if below { "bottom" } else { "top" };
+        (name, c.pill_below() == below, choose("pill", "edge", key))
+    };
     let open = |name, v: OpenBy, key| (name, c.pill.open_by == v, choose("pill", "open_by", key));
+    let mut style = vec![
+        shapes(cx),
+        setting(
+            t!("Vị trí pill", "Pill position"),
+            if cx.apart() { t!("Đứng riêng, lời bài hát có chỗ rộng hơn", "Separate for more lyric space") } else { t!("Nằm giữa thanh", "Center on bar") },
+            segments(cx, t!("Vị trí pill", "Pill position"), &[pill_edge(t!("Ở trên", "Top"), false), pill_edge(t!("Ở dưới", "Bottom"), true)]),
+        ),
+    ];
+    style.extend(hiding);
     vec![
+        group("", style),
         group(
-            "",
+            t!("Khi dùng", "Use"),
             vec![
                 setting(
                     t!("Mở bảng chính khi", "Open panel on"),
@@ -2847,6 +2951,7 @@ fn pill(cx: &Cx, _s: &Settings) -> Vec<N> {
                 ),
             ],
         ),
+        group(t!("Chỉnh thêm", "More options"), [Tab::Look, Tab::Music, Tab::Alerts].map(|tab| link(tab).bg(WHITE.alpha(0.))).into()),
     ]
 }
 
@@ -3947,7 +4052,6 @@ fn privacy(cx: &Cx) -> Vec<N> {
         }
     }
     vec![
-        link(Tab::About),
         blank(Len::Px(1.), 16.),
         group(t!("Đặt lại từ đầu","Reset settings"),if let Some(keys)=cx.app.settings.as_ref().and_then(|s|s.reset){
             vec![
@@ -4032,6 +4136,11 @@ fn about(cx: &Cx, s: &Settings) -> Vec<N> {
             "",
             vec![
                 line(vec![words("Pilune", &tf!("Bản {}", "Version {}", env!("CARGO_PKG_VERSION"))), button(t!("Mã nguồn mở đã dùng", "Open source credits"), Action::OpenLicenses)]).h(Len::Px(58.0)),
+                setting(
+                    t!("Báo lỗi", "Bug report"),
+                    s.diagnostics_note.unwrap_or(t!("Thông tin máy và mã lỗi. Không tự gửi.", "System details and error codes. Nothing is sent.")),
+                    button(t!("Chép thông tin báo lỗi", "Copy bug report details"), act(Do::CopyDiagnostics)),
+                ),
                 update_row(app),
                 toggle(cx, t!("Tự cập nhật", "Update automatically"), t!("Mỗi ngày hỏi GitHub một lần", "Asks GitHub once a day"), app.config.updates.auto, "updates", "auto"),
                 setting(t!("Chạy cùng Windows", "Start with Windows"), t!("Mở ngay khi bạn đăng nhập", "Opens as soon as you sign in"), onoff(cx, t!("Chạy cùng Windows", "Start with Windows"), app.autostart, Action::Autostart(!app.autostart))),
@@ -4051,6 +4160,32 @@ fn about(cx: &Cx, s: &Settings) -> Vec<N> {
             ],
         ),
     ]
+}
+
+#[test]
+fn diagnostics_button_requests_a_report_only_on_click() {
+    use pilune_core::msg::{Effect, Msg};
+    use pilune_ui::{Ink, layout, paint, save_png, sample_pic};
+    fn count(node: &N) -> usize {
+        let buttons = node.on.iter().filter(|(_, a)| *a == act(Do::CopyDiagnostics)).count();
+        buttons + match &node.kind {
+            Kind::Row(v) | Kind::Col(v) | Kind::Stack(v) => v.iter().map(count).sum(),
+            _ => 0,
+        }
+    }
+    let ink = Ink::new().unwrap();
+    let mut app = pilune_core::sample::app(&|name| sample_pic(&ink, name));
+    let requested = |e: &Effect| matches!(e, Effect::Settings(pilune_core::settings::Ask::CopyDiagnostics));
+    assert!(!app.on(1, Msg::Do(0, act(Do::Open(Tab::About)))).iter().any(requested));
+    let cx = Cx::new(&app, 0, &ink);
+    let page = settings(&cx, app.settings.as_ref().unwrap());
+    assert_eq!(count(&page), 1);
+    if let Some(path) = std::env::var_os("PILUNE_DIAGNOSTICS_PNG") {
+        let (w, h) = window_size(&cx);
+        let laid = layout(&ink, &page, w, h);
+        save_png(&paint(&ink, &page, &laid, 1.), std::path::Path::new(&path)).unwrap();
+    }
+    assert!(app.on(2, Msg::Do(0, act(Do::CopyDiagnostics))).iter().any(requested));
 }
 
 #[test]
@@ -4126,7 +4261,7 @@ fn terminal_pictures() {
         let cx = Cx::new(&app, 0, &ink);
         let node = terminal(&cx, &Settings::default()).pad(20., 16., 20., 0.).bg(cx.theme().deep).color(WHITE);
         let laid = layout(&ink, &node, W + 40., 900.);
-        let lang = t!("vi", "en");
+        let lang = if en { "en" } else { "vi" };
         save_png(&paint(&ink, &node, &laid, 1.), &std::path::Path::new(&dir).join(format!("settings-{lang}.png"))).unwrap();
         // Cuộn khung nội dung đến nhóm Terminal, giữ nguyên đầu trang và thanh bên.
         fn shift(node: &mut pilune_ui::Laid, dy: f32) {
@@ -4139,7 +4274,7 @@ fn terminal_pictures() {
         let (w, h) = window_size(&cx);
         let mut layout = layout(&ink, &page, w, h);
         let body = &mut layout.kids[1].kids[1];
-        let dy = body.rect.y + 12. - body.kids[4].rect.y;
+        let dy = body.rect.y + 12. - body.kids[0].rect.y;
         for group in &mut body.kids {
             shift(group, dy);
         }
@@ -4179,7 +4314,7 @@ fn focus_pictures() {
         }
         let draw = |node: N, name: &str| {
             let l = layout(&ink, &node, 920., 1000.);
-            let lang = t!("vi", "en");
+            let lang = if en { "en" } else { "vi" };
             save_png(&paint(&ink, &node, &l, 1.), &dir.join(format!("{name}-{lang}.png"))).unwrap();
         };
         let cx = Cx::new(&app, 0, &ink);

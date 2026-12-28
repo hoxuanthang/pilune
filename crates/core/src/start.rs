@@ -428,7 +428,7 @@ impl App {
                         self.taskmgr_open(mon, None, fx);
                         return;
                     }
-                    Setting::Pilune => return self.settings_do(mon, settings::Do::Open(settings::Tab::Bar), fx),
+                    Setting::Pilune => return self.settings_do(mon, settings::Do::Open(settings::Tab::Hello), fx),
                 };
                 self.set_open(Some(Open { monitor: mon, place: Place::Card(card), held: true }), fx);
                 return;

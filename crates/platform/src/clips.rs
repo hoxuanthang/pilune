@@ -1213,7 +1213,7 @@ fn written_by_ime() -> bool {
     pid != 0
         && crate::apps::query_exe_and_start(pid)
             .and_then(|(exe, _)| Some(Path::new(&exe).file_name()?.to_string_lossy().to_lowercase()))
-            .is_some_and(|name| crate::tray::host::is_vietnamese_ime(&name))
+            .is_some_and(|name| pilune_core::data::is_vietnamese_ime(&name))
 }
 
 fn read_clipboard(hwnd: HWND, fmts: &Formats) -> Option<(Payload, Option<Pic>)> {

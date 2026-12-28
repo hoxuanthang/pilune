@@ -136,7 +136,7 @@ fn rich(pic: &dyn Fn(&str) -> Pic) -> App {
         present: true, percent: 84, charging: false, plugged: false, remaining_mins: Some(320), rate_mw: Some(-6_400),
         capacity_mwh: Some(46_200), full_mwh: Some(55_000), design_mwh: Some(61_000), cycles: Some(142),
     })));
-    let dev = |id: &str, name: &str, kind, p, charging| machine::DeviceBattery { id: id.into(), name: name.into(), kind, percent: Some(p), charging };
+    let dev = |id: &str, name: &str, kind, p, charging| machine::DeviceBattery { id: id.into(), name: name.into(), kind, percent: Some(p), level: None, charging };
     on(&mut app, 60_003, machine_data(machine::Data::BtBatteries(vec![dev("bt:1", "Headphones", DeviceKind::Headphones, 70, false)])));
     on(&mut app, 60_004, machine_data(machine::Data::ReceiverBatteries(vec![dev("hid:2", "Mouse", DeviceKind::Mouse, 55, true), dev("hid:3", "Keyboard", DeviceKind::Keyboard, 25, false)])));
     on(&mut app, 60_005, machine_data(machine::Data::About(machine::AboutInfo { uptime_secs: 274_680, windows_name: "Windows 11 Pro".into(), windows_build: "26100".into() })));
@@ -559,7 +559,7 @@ fn desktop(s: &Scene, pic: &dyn Fn(&str) -> Pic) {
 
     app.open = None;
     app.widgets.plugins = pilune_platform::plugins::BUNDLED.iter().filter(|(id, _)| !LIVE_PLUGINS[..4].contains(id)).map(|(id, _)| plugin(id)).collect();
-    for tab in Tab::ALL {
+    for tab in Tab::ALL.into_iter().chain([Tab::Hello]) {
         s.save(&format!("s-{tab:?}"), vec![frames::settings(&Cx::new(&app, 0, s.ink), &Settings { tab, ..Settings::default() })]);
     }
 }

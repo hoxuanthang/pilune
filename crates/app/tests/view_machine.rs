@@ -93,14 +93,14 @@ fn sample_app(ink: &Ink) -> App {
     app.on(
         215_000,
         Msg::Event(Event::Widget(widget::Data::Machine(Data::BtBatteries(vec![
-            DeviceBattery { id: "bt:1".into(), name: "Tai nghe Sony".into(), kind: DeviceKind::Headphones, percent: Some(70), charging: false },
+            DeviceBattery { id: "bt:1".into(), name: "Tai nghe Sony".into(), kind: DeviceKind::Headphones, percent: Some(70), level: None, charging: false },
         ])))),
     );
     app.on(
         215_000,
         Msg::Event(Event::Widget(widget::Data::Machine(Data::ReceiverBatteries(vec![
-            DeviceBattery { id: "hid:2".into(), name: "Chuột MX Master".into(), kind: DeviceKind::Mouse, percent: Some(55), charging: true },
-            DeviceBattery { id: "hid:3".into(), name: "Bàn phím cơ".into(), kind: DeviceKind::Keyboard, percent: Some(25), charging: false },
+            DeviceBattery { id: "hid:2".into(), name: "Chuột MX Master".into(), kind: DeviceKind::Mouse, percent: Some(55), level: None, charging: true },
+            DeviceBattery { id: "hid:3".into(), name: "Bàn phím cơ".into(), kind: DeviceKind::Keyboard, percent: Some(25), level: None, charging: false },
         ])))),
     );
 

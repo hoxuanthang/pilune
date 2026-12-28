@@ -1,9 +1,9 @@
 //! Control Center và các trang con.
 
 use pilune_core::{t, tf};
-use pilune_core::color::{BLACK, Color, MUTED, TILE, WARN, WHITE};
+use pilune_core::color::{BLACK, Color, MUTED, OK, TILE, WARN, WHITE};
 use pilune_core::control::Awake;
-use pilune_core::data::{BtDevice, DeviceKind, Display, Layout, Net, PowerMode, Secret, Wifi, WifiAbout, WifiNet};
+use pilune_core::data::{BtDevice, DeviceKind, Display, Layout, Net, PowerMode, Secret, Wifi, WifiAbout, WifiIssue, WifiNet};
 use pilune_core::fmt;
 use pilune_core::msg::{Action, Card, ControlPage, Nav, Place, Set, Sys};
 use pilune_core::wifi::{Do, Joining, KeyView, band};
@@ -264,7 +264,9 @@ fn radio(cx: &Cx, name: &str, sub: &str, image: &'static str, on: bool, set: Act
 fn top(cx: &Cx) -> Node<Action> {
     let c = &cx.app.control;
     let mut nets = Vec::new();
-    if let Some(on) = c.radios.wifi {
+    if c.radios.wifi.is_none() && c.wifi.as_ref().is_some_and(|w| w.issue != Some(WifiIssue::NoAdapter)) {
+        nets.push(radio(cx, "Wi-Fi", t!("Xem trạng thái", "View status"), "f-wifi-1", false, go(ControlPage::Wifi), Some(ControlPage::Wifi)));
+    } else if let Some(on) = c.radios.wifi {
         let sub = match &c.wifi {
             _ if !on => t!("Đang tắt", "Off").to_string(),
             Some(w) if w.connected => w.name.clone().unwrap_or_else(|| t!("Đã kết nối", "Connected").into()),
@@ -286,6 +288,7 @@ fn top(cx: &Cx) -> Node<Action> {
     if nets.is_empty() {
         let (name, sub) = match cx.app.net {
             Net::Offline | Net::Airplane => (t!("Mạng", "Network"), t!("Mất kết nối", "Disconnected")),
+            Net::Wifi(_) => ("Wi-Fi", t!("Đã kết nối", "Connected")),
             _ => (t!("Mạng dây", "Ethernet"), t!("Đã kết nối", "Connected")),
         };
         let image = wifi_icon(cx.app.net);
@@ -426,18 +429,20 @@ fn batteries(cx: &Cx) -> Vec<DeviceBattery> {
     if let Some(b) = cx.app.battery {
         list.insert(0, DeviceBattery {
             id: "system".into(), name: t!("Máy tính", "Computer").into(), kind: DeviceKind::Laptop,
-            percent: Some(b.percent), charging: b.charging,
+            percent: Some(b.percent), level: None, charging: b.charging,
         });
     }
     list
 }
 
 fn battery_status(d: &DeviceBattery) -> String {
-    match d.percent {
-        None => t!("Không báo pin", "No battery data").into(),
-        Some(p) if d.charging => tf!("Đang sạc · {p}%", "Charging · {p}%"),
-        Some(p @ 0..20) => tf!("Sắp hết · {p}%", "Low · {p}%"),
-        Some(p) => format!("{p}%"),
+    match (d.percent, d.level) {
+        (Some(p), _) if d.charging => tf!("Đang sạc · {p}%", "Charging · {p}%"),
+        (Some(p @ 0..20), _) => tf!("Sắp hết · {p}%", "Low · {p}%"),
+        (Some(p), _) => format!("{p}%"),
+        (None, Some(lvl)) if d.charging => tf!("Đang sạc · {}", "Charging · {}", lvl.label()),
+        (None, Some(lvl)) => lvl.label().into(),
+        (None, None) => t!("Không báo pin", "No battery data").into(),
     }
 }
 
@@ -448,11 +453,11 @@ fn batteries_page(cx: &Cx) -> Vec<Node<Action>> {
         out.push(note(t!("Chưa có thiết bị", "No devices")));
     }
     for d in list {
-        let color = if !d.charging && d.percent.is_some_and(|p| p < 20) { WARN } else { MUTED };
+        let color = if !d.charging && d.is_low() { WARN } else { MUTED };
         out.push(row([
             icon(device_icon(d.kind), 20.0),
             ellipsis(&d.name, 14.0, 600).grow().tip(&d.name),
-            text(battery_status(&d), 13.0, 600).color(color),
+            row(d.charging.then(|| icon("f-flash", 14.0).color(OK)).into_iter().chain([text(battery_status(&d), 13.0, 600).color(color)]).collect::<Vec<_>>()).gap(5.0),
         ]).gap(10.0).h(Len::Px(46.0)).key(Key::at("battery-line", &d.id), Motion::Slide));
     }
     out
@@ -462,7 +467,7 @@ fn power(cx: &Cx) -> Option<Node<Action>> {
     let c = &cx.app.control;
     let mode = c.power.mode;
     let batteries = batteries(cx);
-    let known: Vec<_> = batteries.iter().filter_map(|d| Some((d, d.percent?))).collect();
+    let mut known: Vec<_> = batteries.iter().filter(|d| d.has_reading()).collect();
     let w = if mode.is_some() && !known.is_empty() { HALF } else { FULL };
 
     let mode = mode.map(|now| {
@@ -480,6 +485,10 @@ fn power(cx: &Cx) -> Option<Node<Action>> {
     let battery = (!known.is_empty()).then(|| {
         let title = if cx.app.battery.is_some() { t!("Pin", "Battery") } else { t!("Pin thiết bị", "Devices") };
         let limit = if w == HALF { 3 } else { 6 };
+        // Không đủ chỗ thì thiết bị sắp hết pin đứng trước, chỉ sau pin của máy.
+        if known.len() > limit {
+            known.sort_by_key(|d| (d.id != "system", d.charging || !d.is_low()));
+        }
         let left = batteries.len().saturating_sub(limit.min(known.len()));
         let right = match (left, cx.app.battery, c.power.left) {
             (1.., _, _) => format!("+{left}"),
@@ -487,7 +496,7 @@ fn power(cx: &Cx) -> Option<Node<Action>> {
             (_, Some(_), Some(minutes)) => fmt::until(0, i64::from(minutes) * 60),
             _ => String::new(),
         };
-        let rings = known.iter().take(limit).map(|(d, v)| battery_ring(cx, d, *v)).collect::<Vec<_>>();
+        let rings = known.iter().take(limit).map(|d| battery_ring(cx, d)).collect::<Vec<_>>();
         let align = if rings.len() < 3 { Align::Start } else { Align::Between };
         tile(vec![
             head(title, row([text(right, 13.0, 600).color(MUTED), icon("f-chevron-right", 13.0).color(MUTED)])),
@@ -513,10 +522,14 @@ fn power(cx: &Cx) -> Option<Node<Action>> {
     }
 }
 
-fn battery_ring(cx: &Cx, d: &DeviceBattery, v: u8) -> Node<Action> {
+fn battery_ring(cx: &Cx, d: &DeviceBattery) -> Node<Action> {
     let image = device_icon(d.kind);
-    let color = if v < 20 && !d.charging { WARN } else { cx.theme().accent };
-    let value = f32::from(v.min(100)) / 100.0;
+    let color = if d.is_low() && !d.charging { WARN } else { cx.theme().accent };
+    let (value, label) = match (d.percent, d.level) {
+        (Some(v), _) => (f32::from(v.min(100)) / 100.0, format!("{v}%")),
+        (None, Some(lvl)) => (lvl.fill(), lvl.short_label().into()),
+        (None, None) => (0.0, String::new()),
+    };
     let ring = shape(
         Shape::Ring { radius: 17.5, width: 3.5, value, color, track: WHITE.alpha(0.16) },
         Len::Px(40.0),
@@ -525,7 +538,10 @@ fn battery_ring(cx: &Cx, d: &DeviceBattery, v: u8) -> Node<Action> {
     .key(Key::at("control-battery", &d.id), Motion::Value);
     col([
         stack([ring, row([icon(image, 16.0)]).center().size(40.0, 40.0)]).size(40.0, 40.0),
-        row([text(format!("{v}%"), 12.0, 600)]).justify(Align::Center).pad(0.0, 1.0, 0.0, 0.0),
+        row(d.charging.then(|| icon("f-flash", 11.0).color(OK)).into_iter().chain([text(label, 12.0, 600)]).collect::<Vec<_>>())
+            .gap(1.0)
+            .justify(Align::Center)
+            .pad(0.0, 1.0, 0.0, 0.0),
     ])
     .w(Len::Px(40.0))
     .tip(format!("{} · {}", d.name, battery_status(d)))
@@ -573,7 +589,7 @@ fn actions(cx: &Cx) -> Node<Action> {
         let warn = sure && what == Sys::ShutDown;
         col([
             row([icon(image, 20.0).color(if warn { WARN } else { WHITE })]).justify(Align::Center),
-            row([text(name, 12.0, 600).color(if warn { WARN } else { MUTED })]).justify(Align::Center),
+            row([text(name, if warn { 11.0 } else { 12.0 }, 600).color(if warn { WARN } else { MUTED })]).justify(Align::Center),
         ])
         .size(FULL / 6.0, 50.0)
         .gap(5.0)
@@ -611,14 +627,37 @@ fn rate(bytes: u64) -> String {
 fn wifi(cx: &Cx) -> Vec<Node<Action>> {
     let c = &cx.app.control;
     let on = c.radios.wifi == Some(true);
-    let mut out = vec![back("Wi-Fi", Some(switch(cx, t!("Bật Wi-Fi", "Turn on Wi-Fi"), on, Action::Set(Set::Wifi(!on)))))];
-    if !on {
+    let issue = c.wifi.as_ref().and_then(|w| w.issue);
+    let toggle = c.radios.wifi.filter(|_| !matches!(issue, Some(WifiIssue::Service | WifiIssue::NoAdapter)))
+        .map(|_| switch(cx, t!("Bật Wi-Fi", "Turn on Wi-Fi"), on, Action::Set(Set::Wifi(!on))));
+    let tools = toggle.map(|switch| row([
+        super::icon_button("f-settings", 14., t!("Thêm hoặc quên mạng Wi-Fi", "Add or forget Wi-Fi networks"), Action::Sys(Sys::SettingsKnownNetworks)),
+        switch,
+    ]).gap(8.));
+    let mut out = vec![back("Wi-Fi", tools)];
+    if c.radios.wifi == Some(false) && issue.is_none() {
         out.push(below(note(t!("Wi-Fi đang tắt", "Wi-Fi is off")), 8.0));
         return out;
     }
     let joined = c.wifi.as_ref().filter(|w| w.connected);
     if let Some(w) = joined {
         out.push(below(tile(connected(cx, w)), 14.0));
+    }
+    if let Some(issue) = issue {
+        let (reason, label, target) = match issue {
+            WifiIssue::Location => (
+                t!("Cần quyền Vị trí để xem mạng Wi-Fi xung quanh.", "Allow location access to see nearby Wi-Fi networks."),
+                t!("Mở cài đặt Vị trí", "Open location settings"), Sys::SettingsLocation),
+            WifiIssue::Service => (t!("Dịch vụ WLAN AutoConfig chưa chạy.", "WLAN AutoConfig is not running."),
+                t!("Cài đặt Wi-Fi", "Wi-Fi settings"), Sys::SettingsWifi),
+            WifiIssue::NoAdapter => (t!("Không tìm thấy bộ điều hợp Wi-Fi.", "No Wi-Fi adapter found."),
+                t!("Cài đặt Wi-Fi", "Wi-Fi settings"), Sys::SettingsWifi),
+            WifiIssue::Unavailable => (t!("Windows không thể đọc trạng thái Wi-Fi.", "Windows could not read Wi-Fi status."),
+                t!("Cài đặt Wi-Fi", "Wi-Fi settings"), Sys::SettingsWifi),
+        };
+        out.push(below(note(reason), 10.0));
+        out.push(row([small_button(label, Action::Sys(target))]).pad(4., 4., 4., 4.));
+        if c.wifi.as_ref().is_none_or(|w| w.others.is_empty()) { return out; }
     }
     let others = c.wifi.as_ref().map_or(&[][..], |w| &w.others);
     out.push(heading(if joined.is_some() { t!("Mạng khác", "Other networks") } else { t!("Mạng quanh đây", "Nearby networks") }, if joined.is_some() { 15.0 } else { 14.0 }));
@@ -681,7 +720,7 @@ fn connected(cx: &Cx, w: &Wifi) -> Vec<Node<Action>> {
 }
 
 fn details(a: &WifiAbout) -> Vec<Node<Action>> {
-    let mut signal = format!("{}%", a.quality);
+    let mut signal = if a.bssid.is_empty() { String::new() } else { format!("{}%", a.quality) };
     if let Some(dbm) = a.dbm {
         signal += &format!(", {dbm} dBm");
     }
@@ -1109,4 +1148,38 @@ fn awake(cx: &Cx) -> Vec<Node<Action>> {
         below(choices(cx, "control-awake", rows), 14.0),
         note(t!("Máy và màn hình không tự ngủ. Bấm nút Ngủ thì vẫn ngủ.", "Stops auto-sleep. You can still choose Sleep.")),
     ]
+}
+
+#[test]
+fn wifi_location_pictures() {
+    use pilune_ui::{Ink, hit, paint, sample_pic, save_png};
+    if std::env::var_os("PILUNE_OUT").is_some() {
+        if let Ok(lang) = std::env::var("PILUNE_WIFI_LANG") {
+            pilune_core::lang::set_english(lang == "en");
+        } else {
+            for lang in ["vi", "en"] {
+                assert!(std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "view::control::wifi_location_pictures"])
+                    .env("PILUNE_WIFI_LANG", lang).status().unwrap().success());
+            }
+            return;
+        }
+    }
+    let ink = Ink::new().unwrap();
+    let mut app = pilune_core::sample::control(&|name| sample_pic(&ink, name), ControlPage::Wifi);
+    let wifi = app.control.wifi.as_mut().unwrap();
+    wifi.issue = Some(WifiIssue::Location);
+    wifi.others.clear();
+    wifi.name = None;
+    wifi.locked = None;
+    wifi.about = Some(Box::default());
+    let cx = Cx::new(&app, 0, &ink);
+    let node = control(&cx, ControlPage::Wifi).color(WHITE);
+    let laid = layout(&ink, &node, W, f32::INFINITY);
+    let targets = hit::build(&node, &laid, (0., 0.), &Default::default());
+    assert!(targets.targets.iter().any(|t| t.on.iter().any(|(_, cmd)| *cmd == Action::Sys(Sys::SettingsLocation))));
+    if let Some(dir) = std::env::var_os("PILUNE_OUT") {
+        let lang = if pilune_core::lang::english() { "en" } else { "vi" };
+        save_png(&paint(&ink, &node, &laid, 2.), &std::path::Path::new(&dir).join(format!("wifi-location-{lang}.png"))).unwrap();
+    }
 }

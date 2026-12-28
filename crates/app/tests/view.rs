@@ -172,7 +172,7 @@ fn wheel_on_bar() {
         }
     }
     if let Some(dir) = folder {
-        let s = Settings { tab: Tab::Bar, ..Settings::default() };
+        let s = Settings { tab: Tab::Bar, arrange: true, ..Settings::default() };
         let f = pilune::frames::settings(&Cx::new(&app, 0, &ink), &s);
         let node = f.content.fill(f.fill);
         let laid = layout(&ink, &node, 1200., 900.);
@@ -188,11 +188,11 @@ fn smart_bar_settings() {
     let mut app = sample_app(&ink);
 
     // Trang Thanh và tiện ích trở lại như trước: không còn phần chỉnh thanh chen vào Kho tiện ích.
-    let bar_page = pilune::frames::settings(&Cx::new(&app, 0, &ink), &Settings { tab: Tab::Bar, ..Settings::default() });
+    let bar_page = pilune::frames::settings(&Cx::new(&app, 0, &ink), &Settings { tab: Tab::Bar, arrange: true, ..Settings::default() });
     let bar_text = collect_text(&bar_page.content);
     for moved in [
         "Thao tác trên thanh",
-        "Kích thước và tự ẩn",
+        "Vị trí và kích cỡ",
         "Chuột trên thanh",
         "Tự ẩn thanh",
         "Chiều cao thanh",
@@ -217,8 +217,8 @@ fn smart_bar_settings() {
     ] {
         let hits = view::settings::search_index_hits(&cx, query);
         assert!(
-            hits.contains(&(Tab::Look, query.into())),
-            "tìm `{query}` phải dẫn sang Tab::Look, nhận: {hits:?}"
+            hits.contains(&(Tab::Bar, query.into())),
+            "tìm `{query}` phải dẫn sang Tab::Bar, nhận: {hits:?}"
         );
     }
 
@@ -230,19 +230,19 @@ fn smart_bar_settings() {
         app.config.bar.auto_hide = mode;
         app.config.bar.slide = speed;
         app.config.bar.reveal_delay = delay;
-        let s = Settings { tab: Tab::Look, advanced: true, ..Settings::default() };
+        let s = Settings { tab: Tab::Bar, ..Settings::default() };
         let f = pilune::frames::settings(&Cx::new(&app, 0, &ink), &s);
         let node = f.content.fill(f.fill);
         let txt = collect_text(&node);
-        let pos_bar = txt.find("Thanh và pill").expect("phải có nhóm Thanh và pill");
-        let pos_size = txt.find("Kích thước và tự ẩn").expect("phải có nhóm Kích thước và tự ẩn");
+        let pos_bar = txt.find("Khi app toàn màn hình").expect("phải có nhóm Tự ẩn");
+        let pos_size = txt.find("Vị trí và kích cỡ").expect("phải có nhóm Vị trí và kích cỡ");
         let pos_mouse = txt.find("Chuột trên thanh").expect("phải có nhóm Chuột trên thanh");
-        let pos_motion = txt.find("Chuyển động").expect("phải có nhóm Chuyển động");
-        assert!(pos_size < pos_bar && pos_bar < pos_mouse && pos_mouse < pos_motion, "sai thứ tự nhóm trên trang Giao diện");
+        let pos_motion = txt.find("Khoảng cách và tốc độ").expect("phải có nhóm Khoảng cách và tốc độ");
+        assert!(pos_size < pos_bar && pos_bar < pos_mouse && pos_mouse < pos_motion, "sai thứ tự nhóm trên trang Thanh");
         assert!(txt.contains("Tự ẩn thanh") && txt.contains("Bấm đôi vào chỗ trống") && txt.contains("Lăn chuột chỉnh âm lượng"));
         if let Some(dir) = std::env::var_os("PILUNE_BAR_IMAGES") {
             let f = pilune::frames::settings(&Cx::new(&app, 0, &ink), &s);
-            save_png(&paint_settings_from(&ink, f, "Kích thước và tự ẩn"), &std::path::PathBuf::from(dir).join(format!("02-{name}.png"))).unwrap();
+            save_png(&paint_settings_from(&ink, f, "Vị trí và kích cỡ"), &std::path::PathBuf::from(dir).join(format!("02-{name}.png"))).unwrap();
         }
     }
 }
@@ -283,9 +283,9 @@ fn bar_size_matrix() {
             use pilune_core::settings::{Settings, Tab};
             let dir = std::path::PathBuf::from(dir);
             save_png(&render_bar(&ink, &app, 1280.), &dir.join(format!("03-{name}.png"))).unwrap();
-            let s = Settings { tab: Tab::Look, ..Settings::default() };
+            let s = Settings { tab: Tab::Bar, ..Settings::default() };
             let f = pilune::frames::settings(&Cx::new(&app, 0, &ink), &s);
-            save_png(&paint_settings_from(&ink, f, "Kích thước và tự ẩn"), &dir.join(format!("03-{name}-page.png"))).unwrap();
+            save_png(&paint_settings_from(&ink, f, "Vị trí và kích cỡ"), &dir.join(format!("03-{name}-page.png"))).unwrap();
         }
     }
 }
@@ -556,7 +556,7 @@ fn bar_blank_samples() {
             assert!(blank.content.on.contains(&menu), "right-click works on empty bar space");
             assert_eq!((blank.rect.x, blank.rect.y, blank.rect.w), (0., 0., 1920.));
         }
-        let s = Settings { tab: Tab::Look, advanced: true, blank_menu: (name == "desktop").then_some(false), ..Settings::default() };
+        let s = Settings { tab: Tab::Bar, blank_menu: (name == "desktop").then_some(false), ..Settings::default() };
         let f = pilune::frames::settings(&Cx::new(&app, 0, &ink), &s);
         let node = f.content.fill(f.fill);
         let txt = collect_text(&node);
@@ -1281,33 +1281,22 @@ fn keys_wave_waiting_dot_none_icons_and_small_tray_pic() {
     assert_all_hit_targets_at_least_28(&ink, &ib, 100.0, 40.0, "icon_button");
 }
 
-/// Bộ gõ nói rõ đang bật hay tắt thì thanh hiện VI hoặc EN thay cho icon, bấm trái vẫn là bấm vào icon của bộ gõ.
+/// Bộ gõ tự đổi icon theo chế độ gõ, nên thanh giữ nguyên icon và lời nhắc gốc.
 #[test]
-fn typing_mode_shows_as_vi_or_en() {
+fn typing_app_keeps_its_own_icon_and_tip() {
     let ink = Ink::new().unwrap();
     let mut app = sample_app(&ink);
-    let cases = [
-        ("UniKey 4.6: Click to turn off Vietnamese mode", Some("VI")),
-        ("Click to turn on Vietnamese mode", Some("EN")),
-        ("Bấm để tắt gõ tiếng Việt", Some("VI")),
-        ("UniKey", None),
-        ("Click to turn on the lights", None),
-    ];
-    for (tip, code) in cases {
+    for tip in ["UniKey 4.6: Click to turn off Vietnamese mode", "Click to turn on Vietnamese mode", "EVKey"] {
         app.tray_pinned[0].tip = tip.into();
-        assert_eq!(app.tray_pinned[0].vietnamese().map(|on| if on { "VI" } else { "EN" }), code, "{tip}");
-        let id = app.tray_pinned[0].id;
-        let mut found = false;
-        let mut clicks = false;
+        let t = app.tray_pinned[0].clone();
+        let (mut icon, mut badge, mut label, mut clicks) = (false, false, false, false);
         walk_nodes(&view::cluster(&Cx::new(&app, 0, &ink), Cluster::Status), &mut |n| {
-            found |= matches!(&n.kind, Kind::Text(t, _) if t == "VI" || t == "EN");
-            clicks |= n.on.iter().any(|(_, a)| matches!(a, Action::TrayClick(i, pilune_core::data::TrayClick::Left, _) if *i == id));
+            icon |= matches!(&n.kind, Kind::Pic(p, ..) if Some(p) == t.icon.as_ref());
+            badge |= matches!(&n.kind, Kind::Text(s, _) if s == "VI" || s == "EN");
+            label |= n.label.as_deref() == Some(tip);
+            clicks |= n.on.iter().any(|(_, a)| matches!(a, Action::TrayClick(i, pilune_core::data::TrayClick::Left, _) if *i == t.id));
         });
-        assert_eq!((found, clicks), (code.is_some(), true), "{tip}");
-        if let (Some(code), Ok(dir)) = (code, std::env::var("PILUNE_OUT")) {
-            let bmp = render_bar(&ink, &app, 1920.0);
-            save_png(&bmp, &std::path::Path::new(&dir).join(format!("go-{code}.png"))).unwrap();
-        }
+        assert_eq!((icon, badge, label, clicks), (true, false, true, true), "{tip}");
     }
     // Máy có nhiều bàn phím của Windows: bấm mã ngôn ngữ là đổi.
     app.keyboard = Some("VI".into());
@@ -1493,9 +1482,13 @@ fn notch_at_the_bottom_edge() {
         let laid = layout(&ink, node, w, h);
         save_png(&paint(&ink, node, &laid, 1.0), &std::path::Path::new(&dir).join(format!("{name}.png"))).unwrap();
     };
-    for (place, h, name) in [(None, 90.0, "notch-bottom"), (Some(Page::Home), 620.0, "notch-bottom-panel")] {
+    for (place, h, name) in [(None, 90.0, "notch-bottom"), (Some(Page::Home), 620.0, "notch-bottom-panel"), (None, 90.0, "first-run"), (Some(Page::Home), 620.0, "first-run-panel")] {
         for shape in [Shape::Floating, Shape::Notch] {
             let mut app = sample_app(&ink);
+            if name.starts_with("first-run") {
+                app.config = Default::default();
+                app.keyboard = Some("JA".into());
+            }
             app.config.pill.shape = shape;
             app.config.bar.position = Edge::Bottom;
             app.open = place.map(|p| Open { monitor: 0, place: Place::Panel(p), held: true });
@@ -1516,11 +1509,11 @@ fn notch_at_the_bottom_edge() {
             save(&format!("{name}-{shape:?}"), &stack(layers).size(1920.0, h), 1920.0, h);
         }
     }
-    for (place_of, name) in [(Edge::Top, "pick-style-top"), (Edge::Bottom, "pick-style-bottom")] {
+    for (place_of, name) in [(Edge::Top, "settings-overview-notch-top"), (Edge::Bottom, "settings-overview-notch-bottom")] {
         let mut app = sample_app(&ink);
         app.config.pill.shape = Shape::Notch;
         app.config.bar.position = place_of;
-        let s = Settings { tab: Tab::Look, ..Settings::default() };
+        let s = Settings { tab: Tab::Hello, ..Settings::default() };
         let f = pilune::frames::settings(&Cx::new(&app, 0, &ink), &s);
         save(name, &f.content.fill(f.fill), view::settings::SIZE.0, view::settings::SIZE.1);
     }

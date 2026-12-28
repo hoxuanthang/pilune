@@ -224,11 +224,16 @@ fn missing_command(exe: &str) -> bool {
     Path::new(exe).extension().is_some() && gone_for_good(exe)
 }
 
+/// Chỉ coi là mất khi Windows nói chắc: bị từ chối truy cập hoặc còn biến môi trường chưa mở ra thì chưa biết.
+fn target_missing(path: &str, exists: std::io::Result<bool>) -> bool {
+    matches!(exists, Ok(false)) && !path.contains('%')
+}
+
 fn resolve_command_target(cmd: &str) -> (String, bool) {
     let Some(mut exe) = extract_exe_path(cmd, expand_env_win32, |p| Path::new(p).exists()) else {
         return (String::new(), true);
     };
-    if Path::new(&exe).exists() {
+    if !target_missing(&exe, Path::new(&exe).try_exists()) {
         return (exe, false);
     }
     if !exe.contains(['\\', '/'])
@@ -1668,6 +1673,20 @@ mod tests {
         assert_eq!(parse_approved(&[6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), Some(true));
         assert_eq!(parse_approved(&[7, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8]), Some(false));
         assert_eq!(parse_approved(&[2, 0]), None);
+    }
+
+    #[test]
+    fn other_pc_access_denied_is_not_a_missing_startup_file() {
+        let path = r"D:\Ứng dụng\tool.exe";
+        assert!(!target_missing(path, Err(std::io::ErrorKind::PermissionDenied.into())));
+        assert!(!target_missing(path, Ok(true)));
+        assert!(target_missing(path, Ok(false)));
+    }
+
+    #[test]
+    fn other_pc_unexpanded_startup_path_is_not_proof_of_a_missing_file() {
+        let (_, missing) = resolve_command_target(r#""%PILUNE_UNKNOWN_ROOT_61A9%\Ứng dụng\tool.exe" --start"#);
+        assert!(!missing);
     }
 
     #[test]

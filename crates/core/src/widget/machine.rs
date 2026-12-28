@@ -106,6 +106,48 @@ pub struct BatteryDetail {
     pub cycles: Option<u32>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum BatteryLevel {
+    Empty,
+    Low,
+    Medium,
+    High,
+    Full,
+}
+
+impl BatteryLevel {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Empty => crate::t!("Cạn", "Empty"),
+            Self::Low => crate::t!("Thấp", "Low"),
+            Self::Medium => crate::t!("Vừa", "Medium"),
+            Self::High => crate::t!("Cao", "High"),
+            Self::Full => crate::t!("Đầy", "Full"),
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Medium => crate::t!("Vừa", "Mid"),
+            _ => self.label(),
+        }
+    }
+
+    pub fn fill(self) -> f32 {
+        match self {
+            Self::Empty => 0.08,
+            Self::Low => 0.25,
+            Self::Medium => 0.5,
+            Self::High => 0.75,
+            Self::Full => 1.0,
+        }
+    }
+
+    pub fn is_low(self) -> bool {
+        matches!(self, Self::Empty | Self::Low)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceBattery {
     pub id: String,
@@ -113,7 +155,36 @@ pub struct DeviceBattery {
     pub kind: DeviceKind,
     /// `None` là thiết bị không báo pin, hoặc đang ngủ nên chưa hỏi được.
     pub percent: Option<u8>,
+    pub level: Option<BatteryLevel>,
     pub charging: bool,
+}
+
+impl DeviceBattery {
+    pub fn has_reading(&self) -> bool {
+        self.percent.is_some() || self.level.is_some()
+    }
+
+    pub fn is_low(&self) -> bool {
+        match (self.percent, self.level) {
+            (Some(p), _) => p < 20,
+            (None, Some(l)) => l.is_low(),
+            (None, None) => false,
+        }
+    }
+
+    fn sort_rank(&self) -> u8 {
+        if let Some(p) = self.percent {
+            return p;
+        }
+        match self.level {
+            Some(BatteryLevel::Empty) => 5,
+            Some(BatteryLevel::Low) => 20,
+            Some(BatteryLevel::Medium) => 50,
+            Some(BatteryLevel::High) => 75,
+            Some(BatteryLevel::Full) => 100,
+            None => u8::MAX,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -186,12 +257,14 @@ pub enum Data {
     Battery(BatteryDetail),
     BtBatteries(Vec<DeviceBattery>),
     ReceiverBatteries(Vec<DeviceBattery>),
+    DeviceInfo(String),
     About(AboutInfo),
 }
 
 /// Việc người dùng làm trong thẻ.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Do {
+    CopyDeviceInfo,
     LookupPublicIp,
     OpenBin,
     EmptyBin,
@@ -207,6 +280,7 @@ pub enum Do {
 /// Việc `platform` phải làm.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ask {
+    DeviceInfo,
     PublicIp,
     OpenBin,
     EmptyBin(std::sync::Arc<Vec<Vec<u8>>>),
@@ -242,9 +316,12 @@ pub fn face(app: &App, id: &str) -> Option<Face> {
     }
 }
 
-pub(crate) fn event(app: &mut App, _now: Ms, data: Data, _fx: &mut Vec<Effect>) {
+pub(crate) fn event(app: &mut App, _now: Ms, data: Data, fx: &mut Vec<Effect>) {
     let st = &mut app.widgets.machine;
     match data {
+        Data::DeviceInfo(text) => {
+            if !text.is_empty() { fx.push(Effect::Copy(text)); }
+        }
         Data::Net(sample) => {
             push_capped(&mut st.down_history, sample.down, NET_HISTORY);
             push_capped(&mut st.up_history, sample.up, NET_HISTORY);
@@ -291,6 +368,7 @@ pub(crate) fn event(app: &mut App, _now: Ms, data: Data, _fx: &mut Vec<Effect>) 
 
 pub(crate) fn act(app: &mut App, now: Ms, what: Do, fx: &mut Vec<Effect>) {
     match what {
+        Do::CopyDeviceInfo => fx.push(Effect::Widget(super::Ask::Machine(Ask::DeviceInfo))),
         Do::LookupPublicIp => {
             if app.widgets.machine.public_ip == PublicIpState::Loading {
                 return;
@@ -846,17 +924,20 @@ pub fn device_batteries(app: &App) -> Vec<DeviceBattery> {
         let normalized = d.name.trim();
         let duplicate = list.iter_mut().find(|old| {
             (!d.id.is_empty() && d.id == old.id)
-                || ((d.id.starts_with("hid:") || d.id.starts_with("pad:"))
+                || (d.id.starts_with("hid:")
                     && !old.id.starts_with("hid:") && !old.id.starts_with("pad:")
                     && (old.kind == d.kind || old.kind == DeviceKind::Other)
                     && !normalized.is_empty() && old.name.trim().eq_ignore_ascii_case(normalized))
         });
         if let Some(old) = duplicate {
             old.percent = old.percent.or(d.percent);
+            old.level = if old.percent.is_some() { None } else { old.level.or(d.level) };
             old.charging |= d.charging;
             if old.kind == DeviceKind::Other { old.kind = d.kind; }
         } else {
-            list.push(d.clone());
+            let mut copy = d.clone();
+            if copy.percent.is_some() { copy.level = None; }
+            list.push(copy);
         }
     }
     list.sort_by(|a, b| a.id.cmp(&b.id));
@@ -875,24 +956,44 @@ fn device_batteries_face(app: &App) -> Face {
         (d, unknown)
     }).collect();
     // Pin yếu nhất đứng trước, thiết bị chưa biết mức pin đứng cuối.
-    list.sort_by_key(|(d, _)| (d.percent.unwrap_or(u8::MAX), d.name.to_lowercase()));
+    list.sort_by_key(|(d, _)| (d.sort_rank(), d.name.to_lowercase()));
 
     let settings = Block::Buttons(vec![Button::new(crate::t!("Cài đặt Bluetooth", "Bluetooth settings"), Action::Sys(Sys::SettingsBluetooth))]);
+    let copy = Block::Buttons(vec![Button::new(
+        crate::t!("Chép thông tin thiết bị", "Copy device information"),
+        Action::Widget(super::Do::Machine(Do::CopyDeviceInfo)),
+    )]);
     let Some((first, unknown)) = list.first() else {
         let reading = bluetooth.is_none() || receivers.is_none();
         let (chip, note) = match reading {
             true => ("…", crate::t!("Đang đọc pin thiết bị…", "Reading batteries…")),
             false => (crate::t!("không có", "none"), crate::t!("Chưa có thiết bị nào báo pin.", "No devices reporting battery levels.")),
         };
-        return Face { chip: vec![Bit::Text(chip.into(), Tone::Muted)], card: vec![Block::Note(note.into()), settings] };
+        return Face { chip: vec![Bit::Text(chip.into(), Tone::Muted)], card: vec![Block::Note(note.into()), settings, copy] };
+    };
+
+    let level_tone = |lvl: BatteryLevel, charging: bool| match lvl {
+        _ if charging => Tone::Good,
+        BatteryLevel::Empty => Tone::Bad,
+        BatteryLevel::Low => Tone::Warn,
+        BatteryLevel::Medium | BatteryLevel::High | BatteryLevel::Full => Tone::Plain,
     };
 
     // Trên thanh chỉ có hai thiết bị yếu pin nhất, tên để trong thẻ: cụm rộng quá chỗ trống thì thanh ẩn cả cụm.
     let mut chip: Vec<Bit> = list
         .iter()
-        .filter_map(|(d, _)| Some((d.kind, d.percent?)))
+        .filter(|(d, _)| d.has_reading())
         .take(2)
-        .flat_map(|(kind, p)| [Bit::Glyph(Glyph::Icon(device_icon(kind))), Bit::Number(format!("{p}%"))])
+        .flat_map(|(d, _)| {
+            let value = match (d.percent, d.level) {
+                (Some(p), _) => Bit::Number(format!("{p}%")),
+                (None, Some(lvl)) => Bit::Text(lvl.label().into(), level_tone(lvl, d.charging)),
+                (None, None) => unreachable!(),
+            };
+            [Bit::Glyph(Glyph::Icon(device_icon(d.kind))), value]
+                .into_iter()
+                .chain(d.charging.then_some(Bit::Glyph(CHARGING)))
+        })
         .collect();
     if chip.is_empty() {
         chip = vec![Bit::Glyph(Glyph::Icon(device_icon(first.kind))), Bit::Text((*unknown).into(), Tone::Muted)];
@@ -902,29 +1003,43 @@ fn device_batteries_face(app: &App) -> Face {
         .iter()
         .map(|(d, unknown)| {
             let mark = Glyph::Icon(device_icon(d.kind));
-            let Some(percent) = d.percent else {
-                return Line::new(&d.name, *unknown).mark(mark).tone(Tone::Muted);
-            };
-            let tone = match percent {
-                _ if d.charging => Tone::Good,
-                0..=15 => Tone::Bad,
-                16..=30 => Tone::Warn,
-                _ => Tone::Plain,
-            };
-            let value = if d.charging { crate::tf!("đang sạc, {percent}%", "charging, {percent}%") } else { format!("{percent}%") };
-            Line::new(&d.name, value).mark(mark).tone(tone).track(Track::Under((f32::from(percent) / 100.0).clamp(0.0, 1.0)))
+            if let Some(percent) = d.percent {
+                let tone = match percent {
+                    _ if d.charging => Tone::Good,
+                    0..=15 => Tone::Bad,
+                    16..=30 => Tone::Warn,
+                    _ => Tone::Plain,
+                };
+                return Line::new(&d.name, format!("{percent}%"))
+                    .mark(mark)
+                    .badge(d.charging.then_some(CHARGING))
+                    .tone(tone)
+                    .track(Track::Under((f32::from(percent) / 100.0).clamp(0.0, 1.0)));
+            }
+            if let Some(lvl) = d.level {
+                return Line::new(&d.name, lvl.label())
+                    .mark(mark)
+                    .badge(d.charging.then_some(CHARGING))
+                    .tone(level_tone(lvl, d.charging))
+                    .track(Track::Under(lvl.fill()));
+            }
+            Line::new(&d.name, *unknown).mark(mark).tone(Tone::Muted)
         })
         .collect();
 
     let mut card = vec![Block::Lines(lines)];
-    if receivers.iter().flatten().any(|d| d.percent.is_none()) {
+    if devices.iter().any(|d| !d.has_reading() && d.id.starts_with("hid:")) {
         card.push(Block::Note(crate::t!("Thiết bị đang ngủ chưa báo pin. Di chuột hoặc gõ vài phím là có số.", "Sleeping devices may need a mouse move or key press to report charge.").into()));
-    } else if bluetooth.iter().flatten().any(|d| d.percent.is_none()) {
+    } else if devices.iter().any(|d| !d.has_reading()) {
         card.push(Block::Note(crate::t!("Một số thiết bị không báo pin cho Windows.", "Some devices do not report battery levels to Windows.").into()));
     }
     card.push(settings);
+    card.push(copy);
     Face { chip, card }
 }
+
+/// Thiết bị đang sạc.
+const CHARGING: Glyph = Glyph::Icon("f-flash");
 
 pub fn device_icon(kind: DeviceKind) -> &'static str {
     match kind {
@@ -1133,7 +1248,7 @@ fn quick_actions_face(app: &App) -> Face {
             Button::new(crate::t!("Trình quản lý tác vụ", "Task manager"), Action::Sys(Sys::TaskManager)),
             Button::new(crate::t!("Tải về", "Downloads"), Action::Widget(super::Do::Machine(Do::OpenDownloads))),
             Button::new(crate::t!("Cài đặt Windows", "Windows settings"), Action::Sys(Sys::Settings)),
-            Button::new(crate::t!("Cài đặt Pilune", "Pilune settings"), Action::Settings(settings::Do::Open(settings::Tab::Bar))),
+            Button::new(crate::t!("Cài đặt Pilune", "Pilune settings"), Action::Settings(settings::Do::Open(settings::Tab::Hello))),
         ])],
     };
     if !own.is_empty() {
@@ -1493,7 +1608,7 @@ mod tests {
     }
 
     fn device(name: &str, kind: DeviceKind, percent: Option<u8>) -> DeviceBattery {
-        DeviceBattery { id: name.into(), name: name.into(), kind, percent, charging: false }
+        DeviceBattery { id: name.into(), name: name.into(), kind, percent, level: None, charging: false }
     }
 
     fn machine(app: &mut App, data: Data) {
@@ -1513,6 +1628,20 @@ mod tests {
         assert_eq!(list[0].percent, Some(0));
         assert!(list[0].charging);
         assert_eq!(list[1].percent, None);
+    }
+
+    #[test]
+    fn device_info_is_available_even_without_battery_readings() {
+        let mut app = app_with_bar(&["device_batteries"]);
+        let action = Action::Widget(widget::Do::Machine(Do::CopyDeviceInfo));
+        assert!(face(&app, "device_batteries").unwrap().card.iter().any(|block|
+            matches!(block, Block::Buttons(buttons) if buttons.iter().any(|b| b.action == action))));
+        assert!(app.on(1, Msg::Do(0, action)).contains(&Effect::Widget(widget::Ask::Machine(Ask::DeviceInfo))));
+        let mut fx = vec![];
+        event(&mut app, 2, Data::DeviceInfo(String::new()), &mut fx);
+        assert!(fx.is_empty());
+        event(&mut app, 3, Data::DeviceInfo("VID=046D".into()), &mut fx);
+        assert_eq!(fx, [Effect::Copy("VID=046D".into())]);
     }
 
     #[test]
@@ -1565,7 +1694,69 @@ mod tests {
 
         let charging = DeviceBattery { charging: true, ..device("Chuột", DeviceKind::Mouse, Some(9)) };
         machine(&mut app, Data::ReceiverBatteries(vec![charging]));
-        assert!(format!("{:?}", face(&app, "device_batteries").unwrap().card).contains("đang sạc, 9%"));
+        let f = face(&app, "device_batteries").unwrap();
+        assert_eq!(f.chip, [Bit::Glyph(Glyph::Icon("f-mouse")), Bit::Number("9%".into()), Bit::Glyph(CHARGING)]);
+        assert!(matches!(&f.card[0], Block::Lines(l) if l[0].badge == Some(CHARGING) && l[0].tone == Tone::Good));
+    }
+
+    #[test]
+    fn device_batteries_render_discrete_levels_without_fake_percent() {
+        let mut app = app_with_bar(&["device_batteries"]);
+        let xbox = DeviceBattery {
+            id: "bt:xbox".into(),
+            name: "Xbox Wireless Controller".into(),
+            kind: DeviceKind::Gamepad,
+            percent: None,
+            level: Some(BatteryLevel::Low),
+            charging: false,
+        };
+        let pro = DeviceBattery {
+            id: "bt:pro".into(),
+            name: "Pro Controller".into(),
+            kind: DeviceKind::Gamepad,
+            percent: None,
+            level: Some(BatteryLevel::Medium),
+            charging: true,
+        };
+        machine(&mut app, Data::BtBatteries(vec![pro, xbox.clone()]));
+        machine(&mut app, Data::ReceiverBatteries(vec![]));
+
+        let f = face(&app, "device_batteries").unwrap();
+        assert_eq!(
+            f.chip,
+            [
+                Bit::Glyph(Glyph::Icon("f-gamepad")),
+                Bit::Text("Thấp".into(), Tone::Warn),
+                Bit::Glyph(Glyph::Icon("f-gamepad")),
+                Bit::Text("Vừa".into(), Tone::Good),
+                Bit::Glyph(CHARGING),
+            ]
+        );
+        let Block::Lines(lines) = &f.card[0] else { panic!("expected lines") };
+        assert_eq!(lines[0].title, "Xbox Wireless Controller");
+        assert_eq!(lines[0].value, "Thấp");
+        assert_eq!(lines[0].tone, Tone::Warn);
+        assert_eq!(lines[1].title, "Pro Controller");
+        assert_eq!(lines[1].value, "Vừa");
+        assert_eq!(lines[1].badge, Some(CHARGING));
+        assert!(!format!("{:?}", f.card).contains("không báo pin"));
+
+        // An exact percentage overrides a discrete level when two sources share the same container ID.
+        machine(&mut app, Data::BtBatteries(vec![
+            DeviceBattery { percent: Some(80), ..xbox.clone() },
+            xbox.clone(),
+        ]));
+        let merged = device_batteries(&app);
+        assert_eq!(merged.len(), 1);
+        assert_eq!((merged[0].percent, merged[0].level), (Some(80), None));
+
+        // Two distinct gamepads with the same display name stay separate rows.
+        machine(&mut app, Data::BtBatteries(vec![
+            DeviceBattery { id: "11111111-0000-0000-0000-000000000001".into(), name: "DualSense".into(), kind: DeviceKind::Gamepad, percent: Some(85), level: None, charging: false },
+            DeviceBattery { id: "pad:usb-2".into(), name: "DualSense".into(), kind: DeviceKind::Gamepad, percent: Some(45), level: None, charging: true },
+        ]));
+        let two = device_batteries(&app);
+        assert_eq!(two.len(), 2);
     }
 
     #[test]
@@ -1805,7 +1996,7 @@ mod tests {
         assert!(btns.iter().any(|b| b.action == Action::Sys(Sys::Lock)));
         assert!(btns.iter().any(|b| b.action == Action::Sys(Sys::TaskManager)));
         assert!(btns.iter().any(|b| b.action == Action::Sys(Sys::Settings)));
-        assert!(btns.iter().any(|b| b.action == Action::Settings(settings::Do::Open(settings::Tab::Bar))));
+        assert!(btns.iter().any(|b| b.action == Action::Settings(settings::Do::Open(settings::Tab::Hello))));
 
         for (action, expected) in [
             (Do::ShowDesktop, Ask::ShowDesktop),

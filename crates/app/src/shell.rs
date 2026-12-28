@@ -141,6 +141,7 @@ struct TaskMgrUi {
 
 #[path = "term.rs"]
 mod term;
+mod diagnostics;
 
 fn admin_update() -> &'static str {
     pilune_core::t!("Trợ thủ quyền quản trị cần cập nhật", "The administrator helper needs an update")
@@ -157,6 +158,7 @@ enum Item {
     Term(term::Event),
     Shells(Vec<String>),
     ConfigIo { text: String, error: bool },
+    Diagnostics(u32, String),
     Msg(Msg),
     Pick(Pick),
     Prompt(prompt::Cmd),
@@ -458,6 +460,7 @@ fn start(opt: Options) -> windows::core::Result<()> {
     #[cfg(feature = "measure")]
     pilune_ui::measure::startup("màn hình");
     let (files, mut config, saved) = Files::open(emit.clone());
+    pilune_platform::status::set_wlan_logger(files.logger());
     let license = files.local().join("licenses.txt");
     worker.run(move || {
         if license.is_file() {
@@ -766,6 +769,30 @@ fn usable_rect(screen: &Screen) -> Rect {
     if screen.work.w > 0 && screen.work.h > 0 { screen.work } else { screen.info.rect }
 }
 
+/// Khoá phiên RDP hoặc rút màn cuối có lúc báo danh sách rỗng. Giữ thanh cũ tới khi có màn thật.
+fn displays_changed<T: PartialEq>(old: &[T], new: &[T]) -> bool {
+    !new.is_empty() && old != new
+}
+
+/// Màn để đặt cửa sổ, `None` khi máy chưa báo màn nào.
+fn window_monitor(requested: usize, count: usize) -> Option<usize> {
+    Some(requested.min(count.checked_sub(1)?))
+}
+
+#[test]
+fn other_pc_first_run_waits_for_a_screen_before_placing_settings() {
+    assert_eq!(window_monitor(0, 0), None);
+    assert_eq!(window_monitor(3, 1), Some(0));
+}
+
+#[test]
+fn other_pc_empty_display_snapshot_cannot_replace_the_last_screen() {
+    assert!(!displays_changed(&[1], &[]));
+    assert!(displays_changed(&[], &[1]));
+    assert!(displays_changed(&[1, 2], &[2]));
+    assert!(!displays_changed(&[1], &[1]));
+}
+
 /// Những màn hình có thanh.
 fn with_bar(screens: &[Screen], c: &Config) -> Vec<Screen> {
     let mut shown: Vec<_> = screens.iter().enumerate()
@@ -833,12 +860,8 @@ fn keys_want(config: &Config, hidden: bool) -> Want {
 }
 
 fn apply_language(config: &Config) {
-    use pilune_core::{config::Language, lang};
-    lang::set_english(match config.appearance.language {
-        Language::Auto => !pilune_platform::system::speaks_vietnamese(),
-        Language::Vi => false,
-        Language::En => true,
-    });
+    use pilune_core::lang;
+    lang::select(config.appearance.language, || !pilune_platform::system::speaks_vietnamese());
 }
 
 /// Phím trợ thủ quyền quản trị vừa báo.
@@ -1030,6 +1053,19 @@ impl Shell {
                     }
                     Item::Shells(list) => self.app.terminal_shells = Some(list),
                     Item::Term(e) => self.term_event(e),
+                    Item::Diagnostics(sequence, report) => {
+                        // SAFETY: Read only the change counter, never clipboard content.
+                        let unchanged = unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() } == sequence;
+                        if let Some(s) = &mut self.app.settings && s.tab == settings::Tab::About {
+                            let copied = unchanged && desktop::copy_secret(self.host, &report).is_ok();
+                            let text = if copied {
+                                pilune_core::t!("Đã chép thông tin báo lỗi.", "Bug report details copied.")
+                            } else {
+                                pilune_core::t!("Không chép được. Hãy thử lại.", "Could not copy. Please try again.")
+                            };
+                            s.diagnostics_note = Some(text);
+                        }
+                    }
                     Item::ConfigIo { text, error } => {
                         if let Some(s) = &mut self.app.settings {
                             s.io_note = Some((text, error));
@@ -1123,13 +1159,14 @@ impl Shell {
                         }
                         for m in &mut self.monitors { m.wait_for_display = false; }
                         if std::mem::take(&mut self.screens_pending)
-                            && let Ok(raw) = screens::screens()
-                            && raw != self.raw_screens
+                            && let Ok(raw) = screens::screens().inspect_err(diagnostics::record)
+                            && displays_changed(&self.raw_screens, &raw)
                         {
                             self.sync_glass();
                             self.raw_screens = raw;
                             let screens = scale_screens(&self.raw_screens, &self.app.config);
                             if let Err(e) = self.set_screens(screens, &mut effects) {
+                                diagnostics::record(&e);
                                 self.files.log("screens", &e.to_string());
                             }
                         }
@@ -2167,11 +2204,14 @@ impl Shell {
             let queue = self.queue.clone();
             match Win::window(&self.ui, pilune_core::t!("Cài đặt Pilune", "Pilune settings"), move |x| queue.push(item(x, Role::Settings, 0))) {
                 Ok(win) => self.settings = Some(win),
-                Err(e) => return self.files.log("settings", &e.to_string()),
+                Err(e) => {
+                    diagnostics::record(&e);
+                    return self.files.log("settings", &e.to_string());
+                }
             }
         }
         let Some(win) = &self.settings else { return };
-        let i = s.monitor.min(self.monitors.len().saturating_sub(1));
+        let Some(i) = window_monitor(s.monitor, self.monitors.len()) else { return };
         let opening = !win.is_visible();
         let mon = if opening { i } else { self.monitor_of_hwnd(win.hwnd()).unwrap_or(i) };
         let frames = vec![frames::settings(&self.cx(mon), s)];
@@ -2213,7 +2253,8 @@ impl Shell {
             }
             return;
         }
-        let mon_idx = self.app.taskmgr.as_ref().map_or(0, |tm| tm.monitor).min(self.monitors.len().saturating_sub(1));
+        let asked = self.app.taskmgr.as_ref().map_or(0, |tm| tm.monitor);
+        let Some(mon_idx) = window_monitor(asked, self.monitors.len()) else { return };
         if self.taskmgr.is_none() {
             let queue = self.queue.clone();
             match Win::window(&self.ui, pilune_core::t!("Trình quản lý tác vụ", "Task manager"), move |x| queue.push(item(x, Role::TaskMgr, 0))) {
@@ -2224,7 +2265,10 @@ impl Shell {
                     win.raw_input(move |msg, wp, lp| taskmgr_raw_input(&q_raw, &ui_st, msg, wp, lp));
                     self.taskmgr = Some(win);
                 }
-                Err(e) => return self.files.log("tasks", &e.to_string()),
+                Err(e) => {
+                    diagnostics::record(&e);
+                    return self.files.log("tasks", &e.to_string());
+                }
             }
         }
         let Some(hwnd) = self.taskmgr.as_ref().map(Win::hwnd) else { return };
@@ -2504,7 +2548,7 @@ impl Shell {
             let r = m.screen.info.rect;
             (r.x..r.x + r.w).contains(&x) && (r.y..r.y + r.h).contains(&y)
         });
-        let info = &self.monitors[i.unwrap_or(0)].screen.info;
+        let Some(info) = self.monitors.get(i.unwrap_or(0)).map(|m| &m.screen.info) else { return };
         let place = |at: i32, start: i32, room: i32, size: f32| {
             const AWAY: f32 = 22.0;
             let (size, away) = ((size * info.scale) as i32, (AWAY * info.scale) as i32);
@@ -3079,6 +3123,13 @@ impl Shell {
                 self.clipboard_key(true);
                 self.render_settings();
             }
+            Effect::Settings(settings::Ask::CopyDiagnostics) => {
+                let queue = self.queue.clone();
+                let screens = self.raw_screens.clone();
+                // SAFETY: Only read the counter to avoid replacing a newer copy.
+                let sequence = unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() };
+                worker::aside(move || queue.push(Item::Diagnostics(sequence, diagnostics::collect(&screens))));
+            }
             Effect::Settings(settings::Ask::ExportConfig) => {
                 let exporter = self.files.exporter();
                 let queue = self.queue.clone();
@@ -3239,7 +3290,16 @@ impl Shell {
                 });
             }
             Effect::KeepAwake(on) => system::keep_awake(on),
-            Effect::Sys(what) => self.aside("system", move || system::run(what)),
+            Effect::Sys(what) => {
+                let emit = self.emit.clone();
+                self.aside("system", move || {
+                    let result = system::run(what).inspect_err(diagnostics::record);
+                    if result.is_err() && what == pilune_core::msg::Sys::Sleep {
+                        emit(Event::SleepFailed);
+                    }
+                    result
+                });
+            }
             Effect::SetVolume(v) => status::set_volume(v),
             Effect::TrayClick(id, click, at) => {
                 if let Some(tray) = &self.src.tray {
@@ -3272,7 +3332,10 @@ impl Shell {
             }
             Effect::WifiKey => {
                 let emit = self.emit.clone();
-                worker::aside(move || emit(Event::WifiKey(control::wifi::key())));
+                let wifi = self.app.control.wifi.as_ref();
+                let adapter = wifi.and_then(|w| w.adapter);
+                let name = wifi.and_then(|w| w.name.clone());
+                worker::aside(move || emit(Event::WifiKey(control::wifi::key(adapter, name.as_deref()))));
             }
             Effect::Copy(text) => self.try_to("clipboard", desktop::copy(self.host, &text)),
             Effect::OpenAgent(thread) => {
@@ -4253,6 +4316,7 @@ fn perf_minute() {
 #[test]
 fn perf_sample() {
     let mut app = App::new(Config::default(), Default::default());
+    app.config.bar.left.push("machine".into());
     app.config.machine.show = vec!["cpu".into()];
     let mut frames = 0;
     for i in 1..=30 {

@@ -183,21 +183,15 @@ pub struct TrayIcon {
 }
 
 impl TrayIcon {
-    /// Bộ gõ tiếng Việt đang bật (`true`) hay tắt, đọc từ lời nhắc của icon: UniKey ghi "Click to turn off Vietnamese
-    /// mode" khi đang gõ tiếng Việt. `None` là icon khác, hoặc bộ gõ không nói rõ.
-    pub fn vietnamese(&self) -> Option<bool> {
-        let tip = crate::search::bare(&self.tip);
-        let says = |words: [&str; 2]| words.iter().any(|w| tip.contains(w));
-        if !tip.contains("viet") {
-            None
-        } else if says(["turn off", "de tat"]) {
-            Some(true)
-        } else if says(["turn on", "de bat"]) {
-            Some(false)
-        } else {
-            None
-        }
+    /// Icon với GUID không có tên file trong khoá, nên xem cả tên ứng dụng.
+    pub fn is_vietnamese_ime(&self) -> bool {
+        is_vietnamese_ime(&self.key) || is_vietnamese_ime(&self.app.to_lowercase())
     }
+}
+
+/// Tên file chạy hoặc tên ứng dụng, chữ thường, có phải của một bộ gõ tiếng Việt.
+pub fn is_vietnamese_ime(name: &str) -> bool {
+    ["unikey", "evkey", "openkey", "gotiengviet", "vietkey", "labankey", "winvnkey"].iter().any(|n| name.starts_with(n))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -631,8 +625,18 @@ pub struct Radios {
     pub bluetooth: Option<bool>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WifiIssue {
+    Location,
+    Service,
+    NoAdapter,
+    Unavailable,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Wifi {
+    pub issue: Option<WifiIssue>,
+    pub adapter: Option<u128>,
     /// Mạng đang nối. Windows không cho đọc tên khi quyền vị trí bị tắt, lúc đó là `None`.
     pub name: Option<String>,
     /// `false` khi Wi-Fi đang bật mà chưa nối mạng nào. Lúc đó chỉ có `others`.

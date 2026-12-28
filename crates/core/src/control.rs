@@ -9,6 +9,7 @@ const BRIGHTNESS_GAP_MS: Ms = 100;
 /// Sau lần kéo cuối, số cũ báo về trong khoảng này không được kéo thanh ngược lại.
 const HOLD_MS: Ms = 1_000;
 const CONFIRM_MS: Ms = 3_000;
+const MIN_CONFIRM_MS: Ms = 400;
 /// Đổi tần số quét mà không bấm "Giữ" trong khoảng này thì trả lại như cũ, giống Cài đặt của Windows.
 const RATE_MS: Ms = 15_000;
 
@@ -200,8 +201,12 @@ impl App {
         if matches!(what, Sys::Restart | Sys::ShutDown) {
             let in_start = matches!(self.open, Some(Open { place: Place::Start, .. }));
             let slot = if in_start { &mut self.start.confirm } else { &mut self.control.confirm };
-            if slot.replace(what) != Some(what) {
+            let until = self.control.private.confirm_until.unwrap_or_default();
+            if slot.replace(what) != Some(what) || self.now >= until {
                 self.control.private.confirm_until = Some(self.now + CONFIRM_MS);
+                return;
+            }
+            if until - self.now > CONFIRM_MS - MIN_CONFIRM_MS {
                 return;
             }
         }
@@ -466,6 +471,19 @@ mod tests {
     }
 
     #[test]
+    fn rate_rollback_survives_another_display_being_connected_or_removed() {
+        for count in [1, 3] {
+            let mut app = app();
+            let old = app.control.displays.as_ref().unwrap().list[0].hz;
+            set(&mut app, 0, Set::Rate(0, 75));
+            let mut monitors = app.monitors.clone();
+            monitors.resize(count, monitors[0].clone());
+            app.on(1_000, Msg::Event(Event::Monitors(monitors)));
+            assert!(app.on(15_000, Msg::Event(Event::Wake)).contains(&Effect::Set(Set::Rate(0, old))));
+        }
+    }
+
+    #[test]
     fn a_black_screen_always_comes_back() {
         // Đổi cả hai màn, rồi một bản đọc cũ hoặc danh sách trống chen vào: màn nào cũng phải được trả lại.
         for blank in [false, true] {
@@ -565,7 +583,8 @@ mod tests {
         // Đổi ý sang việc khác thì phải bấm lại từ đầu.
         assert!(!sys(&mut app, 5_100, Sys::Restart));
         assert!(!sys(&mut app, 5_200, Sys::ShutDown));
-        assert!(sys(&mut app, 5_300, Sys::ShutDown));
+        assert!(!sys(&mut app, 5_300, Sys::ShutDown));
+        assert!(sys(&mut app, 5_600, Sys::ShutDown));
         assert_eq!((app.open.clone(), app.control.confirm), (None, None));
         assert!(sys(&mut app, 6_000, Sys::Lock));
 
@@ -576,6 +595,30 @@ mod tests {
         app.on(7_200, Msg::Do(0, Action::StartButton));
         app.on(7_300, Msg::Do(0, Action::StartButton));
         assert!(!sys(&mut app, 7_400, Sys::Restart));
+    }
+
+    #[test]
+    fn sleep_cancels_power_confirmation_and_double_clicks_are_ignored() {
+        for (start, power) in [(true, Sys::Restart), (true, Sys::ShutDown), (false, Sys::ShutDown)] {
+            for delay in [0, 399, 400, 2_999, 3_000] {
+                let mut app = app();
+                if start {
+                    act(&mut app, 100, Action::StartButton);
+                }
+                let commands = |app: &mut App, at, what| {
+                    act(app, at, Action::Sys(what)).into_iter().filter(|fx| matches!(fx, Effect::Sys(_))).collect::<Vec<_>>()
+                };
+                assert!(commands(&mut app, 200, power).is_empty());
+                let second = commands(&mut app, 200 + delay, power);
+                if (400..3_000).contains(&delay) {
+                    assert_eq!(second, [Effect::Sys(power)]);
+                } else {
+                    assert!(second.is_empty(), "{power:?} at {delay} ms");
+                    assert_eq!(commands(&mut app, 201 + delay, Sys::Sleep), [Effect::Sys(Sys::Sleep)]);
+                    assert_eq!((app.start.confirm, app.control.confirm), (None, None));
+                }
+            }
+        }
     }
 
     #[test]
