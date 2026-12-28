@@ -615,16 +615,21 @@ fn percent(cx: &Cx, prefix: &str, value: u8) -> Node<Action> {
 
 fn visible_quotas<'a>(cx: &Cx<'a>) -> Vec<&'a Quota> {
     let shown: Vec<Part> = cx.app.bar_parts("quota").into_iter().filter(|p| p.1).map(|p| p.0).collect();
-    cx.app.quotas.iter().filter(|q| shown.contains(&Part::Quota(q.tool))).collect()
+    let monitor = cx.app.from_monitor();
+    let part = |q: &Quota| Part::Quota(q.tool, if monitor { intern(&q.account) } else { "" });
+    cx.app.quotas.iter().filter(|q| shown.contains(&part(q))).collect()
 }
 
 /// Mỗi AI là logo nằm trong vòng của kỳ tuần, kèm số. Kỳ 5 giờ xem trong thẻ, ở đây chỉ đổi màu vòng khi sắp hết.
 fn cluster_quota(cx: &Cx) -> Node<Action> {
     const NEARLY: u8 = 90;
-    let items = visible_quotas(cx).into_iter().enumerate().map(|(idx, q)| {
+    let shown = visible_quotas(cx);
+    let items = shown.iter().enumerate().map(|(idx, &q)| {
         let find = |ok: fn(&QuotaKind) -> bool| q.windows.iter().find(|w| ok(&w.kind)).map(|w| w.used.min(100));
         // Thiếu kỳ nào thì vòng đó trống, không lấy số của kỳ khác hay nhóm khác thế vào.
         let week = find(|k| matches!(k, QuotaKind::Week)).or_else(|| find(|k| matches!(k, QuotaKind::Other(_))));
+        // Trang Hạn mức AI không có số thì ghi là không có, không ghi 0%.
+        let missing = week.is_none() && cx.app.from_monitor();
         let week = week.unwrap_or(0);
         let five = find(|k| matches!(k, QuotaKind::FiveHours)).unwrap_or(0);
         let ring = shape(
@@ -640,8 +645,16 @@ fn cluster_quota(cx: &Cx) -> Node<Action> {
         )
         .key(Key::at("quota-w", idx), Motion::Value);
         let logo = row([tool_logo(q.tool, 12.0)]).size(22.0, 22.0).center();
-        let number = digits(&format!("quota-d-{idx}"), &format!("{week}%"), 14.5, 600, WHITE);
-        row([stack([ring, logo]).size(22.0, 22.0), number])
+        let number = if missing { "–".into() } else { format!("{week}%") };
+        let mut kids = vec![stack([ring, logo]).size(22.0, 22.0)];
+        // Cùng một logo thì phải có tên mới biết là tài khoản nào.
+        if shown.iter().filter(|o| o.tool == q.tool).count() > 1
+            && let Some(name) = super::cards::monitored_name(cx, q)
+        {
+            kids.push(super::ellipsis(name, 13.0, 500).color(MUTED).max_w(64.0));
+        }
+        kids.push(digits(&format!("quota-d-{idx}"), &number, 14.5, 600, WHITE));
+        row(kids)
             .gap(6.0)
             .opacity(if q.state == QuotaState::Stale { 0.55 } else { 1.0 })
     });

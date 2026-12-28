@@ -1127,11 +1127,13 @@ fn tile_quota(cx: &Cx, wide: bool) -> Node<Action> {
                     .color(MUTED),
             );
         }
-        (right, row(kids).gap(7.0).h(Len::Px(20.0)))
+        let old = cx.app.from_monitor() && q.state != QuotaState::Ok;
+        (right, row(kids).gap(7.0).h(Len::Px(20.0)).opacity(if old { 0.55 } else { 1.0 }))
     } else {
         let first = &cx.app.quotas[0];
         let msg = match first.state {
             QuotaState::NotSignedIn => t!("Chưa đăng nhập", "Signed out"),
+            _ if cx.app.from_monitor() => t!("Chưa có số", "No data"),
             _ => t!("Không đọc được", "Unavailable"),
         };
         (

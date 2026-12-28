@@ -238,7 +238,7 @@ Mọi đoạn động dưới đây là giao diện do chính Pilune vẽ ra. G�
 <img src="docs/media/agents.webp" width="100%" alt="Agent chờ duyệt, rồi làm xong">
 
 - **Agent:** các agent đang chạy trong T3 Code, agent nào chờ duyệt hoặc chờ trả lời. Pilune báo khi có agent làm xong và mở đúng thread của nó.
-- **Hạn mức AI:** hạn mức 5 giờ và theo tuần của Claude, Codex và Antigravity, nhiều tài khoản, kèm giờ đặt lại và dự đoán có đủ dùng hay không.
+- **Hạn mức AI:** hạn mức 5 giờ và theo tuần của Claude, Codex và Antigravity, nhiều tài khoản, kèm giờ đặt lại và dự đoán có đủ dùng hay không. Máy đang chạy trang Hạn mức AI (AI Usage Monitor) thì Pilune đọc được từ trang đó thay vì hỏi từng công cụ.
 - **Dự án:** nhánh, file chưa commit, commit chưa đẩy. Mở bằng VS Code, T3 Code hoặc terminal.
 - **GitHub:** pull request, yêu cầu review, kiểm tra tự động và lưới đóng góp, qua lệnh `gh` bạn đã đăng nhập.
 - **Cổng dev và Docker:** cái gì đang nghe ở cổng nào. Mở, dừng, chạy và dừng container.

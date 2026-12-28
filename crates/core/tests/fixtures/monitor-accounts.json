@@ -1,0 +1,64 @@
+{
+ "accounts": [
+  {
+   "provider": "antigravity",
+   "account": "one",
+   "last_success": 999999940,
+   "last_observed": 999999940,
+   "status": "ok",
+   "last_attempt": 999999940,
+   "retry_at": 1000000540,
+   "provenance": "agy_usage"
+  },
+  {
+   "provider": "claude-code",
+   "account": "one",
+   "last_success": 999999940,
+   "last_observed": 999999940,
+   "status": "ok",
+   "last_attempt": 999999940,
+   "retry_at": 1000000540,
+   "provenance": "statusline"
+  },
+  {
+   "provider": "codex",
+   "account": "one",
+   "last_success": 999999940,
+   "last_observed": 999999940,
+   "status": "ok",
+   "last_attempt": 999999940,
+   "retry_at": 1000000540,
+   "provenance": "codex_app_server"
+  },
+  {
+   "provider": "codex",
+   "account": "two",
+   "last_success": 999999940,
+   "last_observed": 999999940,
+   "status": "ok",
+   "last_attempt": 999999940,
+   "retry_at": 1000000540,
+   "provenance": "codex_app_server"
+  },
+  {
+   "provider": "newtool",
+   "account": "one",
+   "last_success": 999999940,
+   "last_observed": 999999940,
+   "status": "ok",
+   "last_attempt": 999999940,
+   "retry_at": 1000000540,
+   "provenance": "y"
+  },
+  {
+   "provider": "opencode",
+   "account": "demo",
+   "last_success": 999999940,
+   "last_observed": 999999940,
+   "status": "ok",
+   "last_attempt": 999999940,
+   "retry_at": 1000000540,
+   "provenance": "sample"
+  }
+ ]
+}

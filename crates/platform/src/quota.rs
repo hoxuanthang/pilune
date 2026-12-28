@@ -498,7 +498,7 @@ fn t3_offline(output: &str) -> bool {
 }
 
 /// Đang tiết kiệm pin, khoá máy hay xem toàn màn hình thì không tự hỏi. Người dùng tự mở thẻ thì vẫn hỏi.
-fn blocked(why: Why) -> bool {
+pub(crate) fn blocked(why: Why) -> bool {
     if why == Why::CardOpened {
         return false;
     }

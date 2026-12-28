@@ -37,7 +37,7 @@ use pilune_platform::notices::Notices;
 use pilune_platform::picker::{self, Pick, Picker};
 use pilune_platform::plugins::Plugins;
 use pilune_platform::procs::{self as platform_procs, Procs, QuietWindows};
-use pilune_platform::quota::Quotas;
+use pilune_platform::monitor::Limits;
 use pilune_platform::repos::{self, Repos};
 use pilune_platform::screens::{self, Screen};
 use pilune_platform::shelf::{self, Shelf};
@@ -244,7 +244,7 @@ struct Sources {
     machine: Machine,
     procs: Procs,
     taskmgr: TaskMgr,
-    quotas: Quotas,
+    quotas: Limits,
     sessions: pilune_platform::tokens::SessionWatch,
     trees: pilune_platform::worktrees::Browser,
     t3: Option<T3>,
@@ -522,7 +522,7 @@ fn start(opt: Options) -> windows::core::Result<()> {
         machine: Machine::start(&worker, emit.clone()),
         procs: Procs::start(&worker, emit.clone()),
         taskmgr: TaskMgr::start(&worker, files.local().into(), config.task_manager.history, emit.clone()),
-        quotas: Quotas::start(&worker, config.t3code.enabled, saved.quotas.clone(), emit.clone()),
+        quotas: Limits::start(&worker, &config, &saved, emit.clone()),
         sessions: pilune_platform::tokens::SessionWatch::start(&worker, emit.clone()),
         trees: Default::default(),
         t3,
@@ -1562,10 +1562,12 @@ impl Shell {
             if !t3 {
                 (self.emit)(Event::Agents(None));
             }
-            self.src.quotas = Quotas::start(&self.worker, t3, self.app.quotas.clone(), self.emit.clone());
-            self.src.quotas.refresh(Why::CardOpened);
             self.src.tokens = TokenCount::start(&self.worker, t3, self.emit.clone());
             self.src.hooks = Hooks::start(&self.worker, !t3, self.emit.clone());
+        }
+        if (t3, c.quota.source, &c.quota.address) != (old.t3code.enabled, old.quota.source, &old.quota.address) {
+            self.src.quotas = Limits::start(&self.worker, c, &self.app.saved, self.emit.clone());
+            self.src.quotas.refresh(Why::CardOpened);
         }
         if quiet_changed {
             self.sync_quiet_windows();

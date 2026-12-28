@@ -68,6 +68,8 @@ pub enum Event {
     Agents(Option<Vec<Agent>>),
     /// Kết quả của một công cụ. Thay mọi [`Quota`] cùng `tool`.
     Quota(Tool, Vec<Quota>),
+    /// Tin từ trang Hạn mức AI, khi `[quota] source = "monitor"`.
+    Monitor(crate::monitor::Update),
     Sample(Sample),
     Detail(Detail),
     Procs(crate::procs::Data),
@@ -442,6 +444,8 @@ pub enum Set {
 /// Việc người dùng làm trên giao diện. Màn hình nằm trong [`Msg::Do`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
+    /// Nhờ trang Hạn mức AI lấy số mới.
+    RefreshQuota,
     NameShot(String),
     UndoShot,
     Image(snap::Source),
@@ -672,6 +676,8 @@ pub enum Why {
     AgentFinished,
     ResetPassed,
     Idle,
+    /// Người dùng bấm Làm mới. Chỉ có ở trang Hạn mức AI.
+    Asked,
 }
 
 #[derive(Clone, Debug, PartialEq)]

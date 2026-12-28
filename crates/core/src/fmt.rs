@@ -46,9 +46,10 @@ pub fn ago(from: Unix, now: Unix) -> String {
     }
 }
 
-/// Mốc làm mới theo giờ địa phương: `"15:15"` nếu trong ngày, `"09:00 thứ 2"` nếu khác ngày.
+/// Mốc làm mới theo giờ địa phương: `"15:15"` nếu trong ngày, `"09:00 thứ 2"` nếu khác ngày, `"09:00 18/01"` nếu
+/// cách từ một tuần trở lên.
 pub fn reset(now: &Clock, at: Unix) -> String {
-    // shortcut: giả định múi giờ không đổi giờ mùa hè giữa `now` và `at` (tối đa 7 ngày); cần xử lý DST nếu hỗ trợ vùng đổi giờ.
+    // shortcut: giả định múi giờ không đổi giờ mùa hè giữa `now` và `at` (tối đa 30 ngày); cần xử lý DST nếu hỗ trợ vùng đổi giờ.
     let now_sec_in_day = i64::from(now.hour) * HOUR + i64::from(now.minute) * MINUTE + now.unix.rem_euclid(MINUTE);
     let midnight = now.unix.saturating_sub(now_sec_in_day);
     let rel = at.saturating_sub(midnight);
@@ -58,6 +59,11 @@ pub fn reset(now: &Clock, at: Unix) -> String {
     let mm = (sec % HOUR) / MINUTE;
     if day_diff == 0 {
         format!("{hh:02}:{mm:02}")
+    } else if day_diff.abs() >= 7 && now.year > 0 {
+        let today = crate::quota::days_from_civil(now.year.into(), now.month.into(), now.day.into());
+        let (_, m, d) = crate::sort::unix_to_ymd((today + day_diff) * DAY);
+        let name = month(m);
+        crate::tf!("{hh:02}:{mm:02} {d:02}/{m:02}", "{hh:02}:{mm:02} {name} {d}")
     } else {
         let w = (i64::from(now.weekday) + day_diff).rem_euclid(7) as u8;
         format!("{hh:02}:{mm:02} {}", weekday(w))

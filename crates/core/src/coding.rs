@@ -112,6 +112,8 @@ pub struct Coding {
     pub clip_ui: ClipUi,
     pub walls: Option<Walls>,
     pub tokens: Option<Tokens>,
+    /// Lúc nhận số token đang hiện.
+    pub tokens_at: Option<Unix>,
     pub hooks: Vec<Hooked>,
     /// Cổng đã bấm tắt một lần kèm tiến trình giữ nó lúc đó, đang chờ bấm lần nữa.
     pub confirm: Option<(u16, u32)>,
@@ -309,6 +311,7 @@ impl App {
 
     pub(crate) fn coding_event(&mut self, now: Ms, ev: Event) {
         let focus = self.is_focus();
+        let unix = self.unix();
         let c = &mut self.coding;
         match ev {
             Event::Project(p) => c.project = p,
@@ -361,7 +364,10 @@ impl App {
             }
             // Trả lời tới muộn của nhóm đã đóng thì bỏ.
             Event::Walls(walls) if c.private.look.walls == Some(walls.ask) => c.walls = Some(walls),
-            Event::Tokens(tokens) => c.tokens = tokens,
+            Event::Tokens(tokens) => {
+                c.tokens = tokens;
+                c.tokens_at = (self.clock.year > 0).then_some(unix);
+            }
             Event::Hooks(hooks) => c.hooks = hooks,
             Event::Idle(idle) => self.idle = idle,
             Event::Say(text) => self.state.pill.show_said(now, text, ERROR_MS),

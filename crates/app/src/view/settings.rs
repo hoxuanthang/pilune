@@ -1227,10 +1227,12 @@ fn about_picked(cx: &Cx, s: &Settings, missing: &[(WidgetId, &'static str)]) -> 
     ])
     .grow()];
     let parts = cx.app.bar_parts(id);
-    kids.extend((parts.len() > 1).then(|| {
+    // Trang Hạn mức AI có thể có nhiều tài khoản, một hàng không đủ chỗ: chọn ở trang AI và GitHub.
+    let fits = !(id == "quota" && cx.app.from_monitor());
+    kids.extend((parts.len() > 1 && fits).then(|| {
         let chips = parts.into_iter().map(|(part, on)| {
-            let name = super::cards::part_name(part);
-            let n = row([text(name, 13.0, 600).color(if on { WHITE } else { MUTED })])
+            let name = super::cards::part_name(cx, part);
+            let n = row([text(&name, 13.0, 600).color(if on { WHITE } else { MUTED })])
                 .h(Len::Px(28.0))
                 .pad(11.0, 0.0, 11.0, 0.0)
                 .center()
@@ -3730,6 +3732,45 @@ fn ai(cx: &Cx, s: &Settings) -> Vec<N> {
             toggle(cx, "GitHub", t!("Cần lệnh gh đã đăng nhập", "Sign in with gh first"), c.github.enabled, "github", "enabled"),
         ],
     )];
+    let monitor = cx.app.from_monitor();
+    let mut quota = vec![setting(
+        t!("Nguồn hạn mức", "Usage source"),
+        if monitor {
+            t!("Không hỏi công cụ nào", "No tool is asked")
+        } else {
+            t!("Hỏi công cụ AI hoặc T3 Code", "Asks AI tools or T3 Code")
+        },
+        segments(
+            cx,
+            t!("Nguồn hạn mức", "Usage source"),
+            &[
+                (t!("Công cụ", "Tools"), !monitor, choose("quota", "source", "tools")),
+                (t!("Trang Hạn mức AI", "AI Usage Monitor"), monitor, choose("quota", "source", "monitor")),
+            ],
+        ),
+    )];
+    if monitor {
+        quota.push(editable(
+            cx,
+            s,
+            t!("Địa chỉ trang", "Page address"),
+            &c.quota.address,
+            pilune_core::monitor::DEFAULT_ADDRESS,
+            Slot::Text("quota".into(), "address".into()),
+        ));
+    }
+    out.push(group(t!("Hạn mức AI", "AI usage"), quota));
+    let accounts = if monitor { cx.app.bar_parts("quota") } else { vec![] };
+    if !accounts.is_empty() {
+        let rows = accounts.into_iter().map(|(part, on)| {
+            let name = super::cards::part_name(cx, part);
+            setting(&name, "", onoff(cx, &name, on, act(Do::Part("quota", part))))
+        });
+        out.push(group(t!("Tài khoản hiện trên thanh", "Accounts on the bar"), rows.collect()));
+    }
+    if monitor && pilune_core::monitor::address(&c.quota.address).is_none() {
+        out.push(note(t!("Địa chỉ phải nằm trên máy này, ví dụ http://127.0.0.1:18765.", "The address must be on this PC, e.g. http://127.0.0.1:18765.")));
+    }
 
     use pilune_core::config::{Api, Provider};
     let chat = &c.chat;

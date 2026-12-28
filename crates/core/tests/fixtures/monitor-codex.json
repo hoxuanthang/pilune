@@ -1,0 +1,50 @@
+{
+ "source": {
+  "provider": "codex",
+  "account": "one",
+  "last_success": 999999940,
+  "last_observed": 999999940,
+  "status": "ok",
+  "last_attempt": 999999940,
+  "retry_at": 1000000540,
+  "provenance": "x"
+ },
+ "buckets": [
+  {
+   "disabled": false,
+   "duration_seconds": 2592000,
+   "quality": "reported",
+   "remaining_amount": null,
+   "remaining_percent": null,
+   "reset_at": 1002000000,
+   "unit": null,
+   "used_percent": 40,
+   "bucket": "codex",
+   "window": "primary",
+   "observed_at": 999999940,
+   "age_seconds": 60,
+   "stale": false,
+   "availability": "available",
+   "awaiting_reset_confirmation": false,
+   "reset_in_seconds": 2000000
+  },
+  {
+   "disabled": false,
+   "duration_seconds": null,
+   "quality": "reported",
+   "remaining_amount": null,
+   "remaining_percent": null,
+   "reset_at": null,
+   "unit": null,
+   "used_percent": null,
+   "bucket": "codex",
+   "window": "secondary",
+   "observed_at": 999999940,
+   "age_seconds": 60,
+   "stale": false,
+   "availability": "unavailable",
+   "awaiting_reset_confirmation": false,
+   "reset_in_seconds": null
+  }
+ ]
+}

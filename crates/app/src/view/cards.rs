@@ -8,6 +8,7 @@ use pilune_core::data::{
 };
 use pilune_core::app::{BarItem, CleanState};
 use pilune_core::fmt;
+use pilune_core::monitor::{self, Refresh};
 use pilune_core::msg::{Action, Card, Menu, Nav, Place, Sys, Tab, Verb};
 use pilune_core::widget::Glyph;
 use pilune_core::settings::{self, Part, Side};
@@ -587,17 +588,32 @@ pub(crate) fn tool_name(t: Tool) -> &'static str {
 }
 
 /// Tên một phần của cụm để người dùng chọn hiện hay ẩn.
-pub(crate) fn part_name(part: Part) -> &'static str {
+pub(crate) fn part_name(cx: &Cx, part: Part) -> String {
     match part {
-        Part::Machine(Tab::Gpu) => "GPU",
-        Part::Machine(Tab::Ram) => "RAM",
-        Part::Machine(_) => "CPU",
-        Part::Quota(tool) => tool_name(tool),
+        Part::Machine(Tab::Gpu) => "GPU".into(),
+        Part::Machine(Tab::Ram) => "RAM".into(),
+        Part::Machine(_) => "CPU".into(),
+        Part::Quota(tool, account) => {
+            let q = cx.app.quotas.iter().find(|q| q.tool == tool && q.account == account);
+            match q.and_then(|q| monitored_name(cx, q)) {
+                Some(name) => format!("{} {name}", tool_name(tool)),
+                None => tool_name(tool).into(),
+            }
+        }
     }
+}
+
+/// Tên tài khoản của trang Hạn mức AI. Hỏi thẳng công cụ thì không có.
+pub(super) fn monitored_name<'a>(cx: &Cx<'a>, q: &'a Quota) -> Option<&'a str> {
+    let app = cx.app;
+    app.from_monitor().then(|| monitor::account_name(&app.config.quota, &app.quotas, q)).flatten()
 }
 
 /// Các dòng hạn mức, dùng chung cho thẻ Hạn mức và trang Hạn mức trong bảng. Đã gồm khoảng cách, xếp dọc sát nhau.
 pub fn quotas(cx: &Cx) -> Vec<Node<Action>> {
+    if cx.app.from_monitor() {
+        return monitored(cx);
+    }
     let list = &cx.app.quotas;
     if list.is_empty() {
         let mut out = vec![note(t!("Chưa thấy công cụ AI nào trên máy", "No AI tools found"))];
@@ -626,6 +642,106 @@ pub fn quotas(cx: &Cx) -> Vec<Node<Action>> {
     }
     out.push(note(quota_source(cx)).pad(0.0, 13.0, 0.0, 0.0));
     out
+}
+
+/// Mọi tài khoản của trang Hạn mức AI, rồi số token Claude vẫn đếm riêng trên máy.
+fn monitored(cx: &Cx) -> Vec<Node<Action>> {
+    let state = &cx.app.monitor;
+    let c = &cx.app.config.quota;
+    let now = cx.app.unix();
+    let mut out = vec![];
+    if let Some(problem) = state.problem() {
+        let problem = if state.accounts.is_empty() {
+            problem.to_string()
+        } else {
+            tf!("{problem}, đang hiện số cũ", "{problem}. Showing old data")
+        };
+        let style = TextStyle { lines: 2, line: 1.3, ..TextStyle::new(13.0, 500) };
+        out.push(Node::new(Kind::Text(problem, style)).color(WARN).pad(0.0, 0.0, 0.0, 12.0));
+    } else if state.accounts.is_empty() {
+        out.push(note(match state.link {
+            monitor::Link::Waiting => t!("Đang đọc trang Hạn mức AI…", "Reading AI Usage Monitor…"),
+            _ => t!("Trang Hạn mức AI chưa có tài khoản nào", "AI Usage Monitor has no accounts"),
+        }));
+    }
+    // `quotas` dựng từ `accounts`, cùng thứ tự.
+    for (i, (account, q)) in state.accounts.iter().zip(&cx.app.quotas).enumerate() {
+        out.push(monitored_account(cx, account, q, now).pad(0.0, if i == 0 { 0.0 } else { 14.0 }, 0.0, 0.0));
+    }
+
+    let running = state.refresh == Refresh::Running;
+    let newest = state.accounts.iter().filter_map(|a| a.read_at(c)).max();
+    let line = match state.refresh {
+        Refresh::Running => t!("Đang lấy số mới…", "Getting new numbers…").into(),
+        Refresh::TooSoon(left) => tf!("Vừa làm mới, thử lại sau {left} giây", "Just refreshed. Try again in {left}s"),
+        Refresh::Partial => t!("Có tài khoản chưa lấy được số mới", "Some accounts have no new data").into(),
+        Refresh::Slow => t!("Trang vẫn đang lấy số, xem lại sau", "Still refreshing. Check back later").into(),
+        Refresh::Failed => t!("Không làm mới được", "Could not refresh").into(),
+        Refresh::Idle => match newest {
+            Some(at) => tf!("Trang Hạn mức AI, số lúc {}", "AI Usage Monitor, as of {}", fmt::reset(&cx.app.clock, at)),
+            None => t!("Trang Hạn mức AI", "AI Usage Monitor").into(),
+        },
+    };
+    let mut foot = vec![ellipsis(line, 13.0, 500).color(MUTED).grow()];
+    if !running {
+        foot.push(super::small_button(t!("Làm mới", "Refresh"), Action::RefreshQuota));
+    }
+    out.push(row(foot).h(Len::Px(28.0)).gap(10.0).pad(0.0, 13.0, 0.0, 0.0));
+
+    if let Some(tokens) = cx.app.coding.tokens {
+        out.extend(token_block(cx, tokens));
+        if let Some(at) = cx.app.coding.tokens_at {
+            let at = fmt::reset(&cx.app.clock, at);
+            out.push(note(tf!("Số mới nhất lúc {at}", "Last update at {at}")).pad(0.0, 13.0, 0.0, 0.0));
+        }
+    }
+    out
+}
+
+/// Một tài khoản, mỗi khoảng một dòng. Số cũ thì mờ, thiếu số thì nói là thiếu.
+fn monitored_account(cx: &Cx, a: &monitor::Account, q: &Quota, now: Unix) -> Node<Action> {
+    let c = &cx.app.config.quota;
+    let old = q.state != QuotaState::Ok;
+    let right = match a.trouble() {
+        Some(trouble) => Some(trouble.to_string()),
+        None if old => a.read_at(c).map(|at| tf!("số lúc {}", "as of {}", fmt::reset(&cx.app.clock, at))),
+        None => None,
+    };
+    let mut kids = vec![who(q.tool, monitored_name(cx, q), right)];
+    for (i, w) in a.shown(c).enumerate() {
+        let full = w.used.is_some_and(|n| n >= 9_000);
+        let ring = shape(
+            Shape::Ring {
+                radius: 7.2,
+                width: 2.8,
+                value: w.used.map_or(0.0, |n| f32::from(n) / 10_000.0),
+                color: if full { WARN } else { cx.theme().accent_light },
+                track: WHITE.alpha(0.18),
+            },
+            Len::Px(18.0),
+            Len::Px(18.0),
+        )
+        .key(Key::at("ai-page", format!("{}/{}/{i}", q.tool as u8, q.account)), Motion::Value);
+        let label = a.label(w);
+        let name = w.percent().map_or(label.clone(), |used| format!("{label} {used}"));
+        let right = match (w.note(now), w.resets_at) {
+            (Some(note), _) => note.to_string(),
+            (None, Some(at)) => tf!("làm mới {}", "resets {}", fmt::reset(&cx.app.clock, at)),
+            (None, None) => String::new(),
+        };
+        let faded = w.used.is_none() || w.old(now) || cx.app.monitor.down() || a.trouble().is_some();
+        kids.push(
+            row([ring, ellipsis(name, 14.0, 600).grow(), text(right, 13.0, 500).color(MUTED)])
+                .h(Len::Px(26.0))
+                .gap(10.0)
+                .pad(4.0, 0.0, 0.0, 0.0)
+                .opacity(if faded { 0.55 } else { 1.0 }),
+        );
+    }
+    if kids.len() == 1 {
+        kids.push(note(t!("chưa có số", "no data")).pad(4.0, 2.0, 0.0, 0.0));
+    }
+    col(kids)
 }
 
 fn token_block(cx: &Cx, t: Tokens) -> [Node<Action>; 3] {
@@ -1489,7 +1605,7 @@ pub fn menu(cx: &Cx, m: &Menu) -> Node<Action> {
             if !parts.is_empty() {
                 kids.push(row([text(t!("Hiện trên thanh", "Show on bar"), 12.5, 600).color(MUTED)]).h(Len::Px(26.0)).pad(10.0, 0.0, 10.0, 0.0));
                 kids.extend(parts.into_iter().map(|(part, on)| {
-                    toggle(part_name(part), on, set(settings::Do::Part(id, part)))
+                    toggle(&part_name(cx, part), on, set(settings::Do::Part(id, part)))
                 }));
                 kids.push(rule());
             }

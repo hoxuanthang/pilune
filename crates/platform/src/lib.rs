@@ -41,6 +41,7 @@ pub mod oauth;
 pub mod plugins;
 pub mod procs;
 mod process_names;
+pub mod monitor;
 pub mod quota;
 mod raise;
 pub mod repos;

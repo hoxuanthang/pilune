@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
 use windows::Win32::Networking::WinHttp::{
-    ERROR_WINHTTP_TIMEOUT, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ADDREQ_FLAG_ADD,
+    ERROR_WINHTTP_TIMEOUT, WINHTTP_ACCESS_TYPE, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_ADDREQ_FLAG_ADD,
     WINHTTP_ADDREQ_FLAG_REPLACE, WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH,
     WINHTTP_DECOMPRESSION_FLAG_GZIP, WINHTTP_DISABLE_AUTHENTICATION, WINHTTP_DISABLE_COOKIES, WINHTTP_FLAG_SECURE,
     WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_OPTION_AUTOLOGON_POLICY, WINHTTP_OPTION_DECOMPRESSION,
@@ -146,12 +146,21 @@ pub(crate) struct Session {
 
 impl Session {
     pub(crate) fn open() -> io::Result<Self> {
+        Self::with(WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY)
+    }
+
+    /// Không qua proxy, cho server trên chính máy này.
+    pub(crate) fn direct() -> io::Result<Self> {
+        Self::with(WINHTTP_ACCESS_TYPE_NO_PROXY)
+    }
+
+    fn with(access: WINHTTP_ACCESS_TYPE) -> io::Result<Self> {
         let ua = wide(USER_AGENT);
         // SAFETY: Chuỗi UTF-16 kết thúc NUL hợp lệ suốt lời gọi WinHttpOpen đồng bộ.
         let session = HInternet(unsafe {
             WinHttpOpen(
                 PCWSTR(ua.as_ptr()),
-                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                access,
                 PCWSTR::null(),
                 PCWSTR::null(),
                 0,
@@ -176,6 +185,18 @@ impl Session {
             return Err(io::Error::last_os_error());
         }
         Ok(&self.connection.insert((cur.clone(), connect)).1)
+    }
+
+    /// Gửi một yêu cầu không có nội dung và không đi theo chuyển hướng nào.
+    pub(crate) fn request(
+        &mut self,
+        method: &str,
+        url: &str,
+        headers: &[(&str, &str)],
+        limit: usize,
+        timeout: Duration,
+    ) -> io::Result<Reply> {
+        stream_checked(self, method, url, headers, None, limit, timeout, Redirects::Never, None, |_, _| Ok(()))
     }
 
     pub(crate) fn get_allowed(
