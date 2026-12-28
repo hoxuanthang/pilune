@@ -181,25 +181,28 @@ pub fn quota_limit(cx: &Cx, screen_w: f32, pill_w: f32) -> usize {
     if all < 2 {
         return usize::MAX;
     }
-    // Như hàng app: đổi bài hát không được làm số tài khoản nhảy theo.
-    let pill_w = if matches!(cx.app.pill, Pill::Media(_)) { pill_w.max(LYRIC_W) } else { pill_w };
+    // Như hàng app: đổi bài hát không được làm số tài khoản nhảy theo. Chỉ khi chừa chỗ cho pill rộng nhất mà
+    // một tài khoản cũng không vừa thì mới tính theo bề rộng thật của pill.
+    let steady = if matches!(cx.app.pill, Pill::Media(_)) { pill_w.max(LYRIC_W) } else { pill_w };
     let kept = apps_kept(cx, &cx.app.slots_on(cx.monitor));
     // Cụm này có mặt không, hàng app có mặt không, và hàng app còn giữ được bao nhiêu ô phải giữ.
-    let fits = |n: usize| {
+    let fits = |n: usize, pill_w: f32| {
         let cx = Cx { pointer: None, apps_cap: None, quota_cap: Some(n), ..*cx };
         let cap = apps_limit(&cx, screen_w, pill_w);
         let places = still(&Cx { apps_cap: Some(cap), ..cx }, screen_w, pill_w);
         let has = |c| places.iter().any(|p| p.0 == c);
         (has(Cluster::Quota), has(Cluster::Apps), cap.min(kept))
     };
-    if fits(all) == (true, true, kept) {
+    if fits(all, steady) == (true, true, kept) {
         return usize::MAX;
     }
-    let least = fits(1);
-    if !least.0 {
-        return usize::MAX;
+    for pill_w in [steady, pill_w] {
+        let least = fits(1, pill_w);
+        if least.0 {
+            return (2..=all).rev().find(|&n| fits(n, pill_w) == least).unwrap_or(1);
+        }
     }
-    (2..=all).rev().find(|&n| fits(n) == least).unwrap_or(1)
+    usize::MAX
 }
 
 /// Tính số ô app được hiện trên thanh từ chỗ còn lại. Cụm app giữ được 12 ô (và mọi app ghim)
