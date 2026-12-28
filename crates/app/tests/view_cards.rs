@@ -3,7 +3,7 @@
 use pilune::view::{self, Cx};
 use pilune_core::app::App;
 use pilune_core::config::QuotaFrom;
-use pilune_core::data::{Bitmap, Detail, MonitorInfo, Quota, QuotaKind, QuotaState, QuotaWindow, Rect, Tool};
+use pilune_core::data::{Bitmap, Detail, MonitorInfo, Quota, QuotaKind, QuotaState, QuotaWindow, Rect, Tokens, Tool};
 use pilune_core::monitor::{Account, Link, Refresh, Update, Window};
 use pilune_core::msg::{Action, Card, Event, Menu, Msg, Tab};
 use pilune_core::sample;
@@ -185,6 +185,7 @@ fn monitored(ink: &Ink) -> App {
     ];
     app.config.quota.source = QuotaFrom::Monitor;
     app.config.quota.names = [("codex/a".to_string(), "Mẫu".to_string())].into();
+    app.coding.tokens = Some(Tokens { used: 4_200_000, cached: 61_800_000, from: now - 14 * 3_600 - 300 });
     app.coding.tokens_at = Some(now - 120);
     app.on(0, Msg::Event(Event::Monitor(Update::Accounts(list))));
     app
