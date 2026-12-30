@@ -90,6 +90,7 @@ pub struct Options {
 
 const WM_QUEUE: u32 = WM_APP + 1;
 const WM_UI_PING: u32 = WM_APP + 2;
+const WM_KEYBOARD_REFRESH: u32 = WM_APP + 3;
 const TIMER_WAKE: usize = 1;
 const TIMER_WAVE: usize = 2;
 const TIMER_POP: usize = 3;
@@ -487,7 +488,7 @@ fn start(opt: Options) -> windows::core::Result<()> {
     };
     #[cfg(feature = "measure")]
     pilune_ui::measure::startup("vùng thanh");
-    let ui_health = UiHealth::new(host.0 as isize, WM_UI_PING);
+    let ui_health = UiHealth::new(host.0 as isize, WM_UI_PING).with_keyboard_message(WM_KEYBOARD_REFRESH);
     let log = |what: &str, e: String| files.log(what, &e);
     let tray = opt.take_over.then(|| Tray::start(emit.clone()).map_err(|e| log("tray", e)).ok()).flatten();
     let keys = opt
@@ -2956,7 +2957,11 @@ impl Shell {
                 });
             }
             Effect::OpenStart => status::open_start(),
-            Effect::NextKeyboard => status::next_keyboard(),
+            Effect::NextKeyboard => {
+                if !status::next_keyboard() {
+                    self.files.log("keyboard", "Windows did not accept the input switch request");
+                }
+            }
             Effect::LoadStart => {
                 self.src.repos.refresh();
                 self.src.finder.recent(self.app.start.repos.clone());
@@ -3861,6 +3866,10 @@ fn host_window() -> windows::core::Result<HWND> {
 
 unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
+        WM_KEYBOARD_REFRESH => {
+            status::keyboard_changed();
+            LRESULT(0)
+        }
         // Tắt máy hay đăng xuất thì Windows dừng Pilune ngay, không kịp chạy phần dọn thường lệ.
         WM_ENDSESSION if wp.0 != 0 => {
             pilune_platform::banners::restore();
