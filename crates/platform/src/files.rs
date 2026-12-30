@@ -333,7 +333,7 @@ impl Files {
     }
 
     /// Như [`Self::log`], dùng được từ luồng khác.
-    pub fn logger(&self) -> impl Fn(&str, &str) + Send + 'static {
+    pub fn logger(&self) -> impl Fn(&str, &str) + Send + 'static + use<> {
         let data = self.data.clone();
         move |source, error| data.log(source, error)
     }
