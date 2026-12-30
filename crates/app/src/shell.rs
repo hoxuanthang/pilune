@@ -2956,7 +2956,11 @@ impl Shell {
                 });
             }
             Effect::OpenStart => status::open_start(),
-            Effect::NextKeyboard => status::next_keyboard(),
+            Effect::NextKeyboard => {
+                if !status::next_keyboard() {
+                    self.files.log("keyboard", "Windows did not accept the input switch request");
+                }
+            }
             Effect::LoadStart => {
                 self.src.repos.refresh();
                 self.src.finder.recent(self.app.start.repos.clone());

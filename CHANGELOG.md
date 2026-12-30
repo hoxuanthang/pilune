@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.108 (fork, 2026-12-30)
+
+- The keyboard button can cycle between Windows input profiles such as Vietnamese Telex and US English. The bar rereads the keyboard of the focused app after a switch.
+
 ## 0.1.107 (fork, 2026-12-28)
 
 - Dark monochrome system tray icons (such as black line icons from Dropbox, Claude or ChatGPT, or solid dark circles with inner dark lettering such as MEGA when Windows is in Light mode) are automatically inverted in luminance on dark surfaces while keeping alpha anti-aliasing and inner detail contrast. Colored icons, already-light icons and icons on light surfaces are left untouched. Both the hidden tray card and pinned tray icons on the bar share the same path.

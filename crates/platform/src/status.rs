@@ -90,16 +90,21 @@ use windows::Win32::System::Threading::{
 use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyboardLayout, GetKeyboardLayoutList, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS,
+    GetKeyboardLayout, GetKeyboardLayoutList, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS,
     KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_LWIN, VK_SPACE,
 };
 use windows::Win32::UI::Shell::SHLoadIndirectString;
+use windows::Win32::UI::TextServices::{
+    CLSID_TF_InputProcessorProfiles, GUID_TFCAT_TIP_KEYBOARD, ITfInputProcessorProfileMgr,
+    TF_INPUTPROCESSORPROFILE, TF_IPP_FLAG_ENABLED, TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE,
+    TF_IPPMF_FORSESSION, TF_PROFILETYPE_INPUTPROCESSOR, TF_PROFILETYPE_KEYBOARDLAYOUT,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DEVICE_NOTIFY_WINDOW_HANDLE, DefWindowProcW, DestroyWindow,
     EVENT_SYSTEM_FOREGROUND, EnumWindows, GW_OWNER, GUITHREADINFO, GWL_EXSTYLE, GetForegroundWindow, GetGUIThreadInfo, GetWindow,
     GetWindowLongW, GetWindowThreadProcessId, IsWindowVisible, KillTimer, PBT_APMPOWERSTATUSCHANGE,
     PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_POWERSETTINGCHANGE, PostMessageW,
-    RegisterClassW, SPI_GETCLIENTAREAANIMATION, SPI_SETDESKWALLPAPER,
+    RegisterClassW, SPI_GETCLIENTAREAANIMATION, SPI_GETTHREADLOCALINPUTSETTINGS, SPI_SETDESKWALLPAPER,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetCoalescableTimer, SetTimer, SystemParametersInfoW,
     WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_INPUTLANGCHANGE,
     WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER,
@@ -362,24 +367,11 @@ unsafe extern "system" fn fg_win_event_proc(
     _hwnd: HWND,
     _id_object: i32,
     _id_child: i32,
-    event_thread: u32,
+    _event_thread: u32,
     _event_time: u32,
 ) {
-    let slots = HOST.with(|cell| {
-        cell.borrow()
-            .as_ref()
-            .map(|h| h.status_slots.clone())
-            .unwrap_or_default()
-    });
-    for slot in slots {
-        let to_emit = {
-            let mut st = slot.borrow_mut();
-            st.poll_keyboard(Some(event_thread))
-        };
-        if let Some((emit, kbd)) = to_emit {
-            emit(Event::Keyboard(kbd));
-        }
-    }
+    // The foreground event can describe a frame instead of the child that receives text.
+    keyboard_changed();
 }
 
 fn is_wallpaper_setting_change(wparam: usize, lparam: isize) -> bool {
@@ -740,7 +732,7 @@ unsafe extern "system" fn host_wnd_proc(
             for slot in slots {
                 let (rm_ev, kb_ev) = {
                     let mut st = slot.borrow_mut();
-                    (st.poll_reduced_motion(), st.poll_keyboard(None))
+                    (st.poll_reduced_motion(), st.poll_keyboard())
                 };
                 if let Some((emit, rm)) = rm_ev {
                     emit(Event::ReducedMotion(rm));
@@ -942,11 +934,11 @@ impl StatusUi {
         Some((self.emit.clone(), reduced))
     }
 
-    fn poll_keyboard(&mut self, tid_hint: Option<u32>) -> Option<(Emit, Option<String>)> {
+    fn poll_keyboard(&mut self) -> Option<(Emit, Option<String>)> {
         if self.dead.load(Ordering::Acquire) {
             return None;
         }
-        let kbd = read_keyboard(tid_hint);
+        let kbd = read_keyboard();
         if self.last_keyboard.as_ref() == Some(&kbd) {
             return None;
         }
@@ -2789,30 +2781,35 @@ fn keyboard_layout_count() -> i32 {
     unsafe { GetKeyboardLayoutList(None) }
 }
 
-fn read_keyboard(tid_hint: Option<u32>) -> Option<String> {
+fn foreground_keyboard_thread(foreground: HWND) -> Option<u32> {
+    if foreground.0.is_null() {
+        return None;
+    }
+    let mut gui = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+    // SAFETY: The structure is live, and these APIs query windows without changing focus.
+    unsafe {
+        let thread = GetWindowThreadProcessId(foreground, None);
+        if thread == 0 {
+            return None;
+        }
+        if GetGUIThreadInfo(thread, &mut gui).is_ok() && !gui.hwndFocus.0.is_null() {
+            let focused = GetWindowThreadProcessId(gui.hwndFocus, None);
+            if focused != 0 {
+                return Some(focused);
+            }
+        }
+        Some(thread)
+    }
+}
+
+fn read_keyboard() -> Option<String> {
     if keyboard_layout_count() <= 1 {
         return None;
     }
-    let tid = tid_hint.unwrap_or_else(|| {
-        // SAFETY: Lấy luồng của cửa sổ đang ở trên cùng để biết đúng ngôn ngữ đang gõ.
-        unsafe {
-            // App UWP gõ chữ ở cửa sổ con thuộc luồng khác với cửa sổ khung.
-            let mut gui = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
-            let _ = GetGUIThreadInfo(0, &mut gui);
-            let fg = if gui.hwndFocus.0.is_null() { GetForegroundWindow() } else { gui.hwndFocus };
-            if fg.0.is_null() {
-                0
-            } else {
-                GetWindowThreadProcessId(fg, None)
-            }
-        }
-    });
-    // SAFETY: Đọc HKL của cửa sổ đang gõ (dự phòng luồng hiện tại nếu trả 0).
-    let mut hkl = unsafe { GetKeyboardLayout(tid) };
-    if hkl.0.is_null() && tid != 0 {
-        // SAFETY: Dự phòng bố cục mặc định của luồng hiện tại.
-        hkl = unsafe { GetKeyboardLayout(0) };
-    }
+    // SAFETY: These queries read the current foreground window and its input locale.
+    let tid = foreground_keyboard_thread(unsafe { GetForegroundWindow() })?;
+    // SAFETY: Reading the input locale does not change the target thread.
+    let hkl = unsafe { GetKeyboardLayout(tid) };
     let lang_id = (hkl.0 as usize & 0xFFFF) as u32;
     if lang_id == 0 {
         return None;
@@ -2852,7 +2849,7 @@ impl Status {
         let (clock, sec, ms) = read_clock();
         let battery = read_battery();
         let reduced = read_reduced_motion();
-        let keyboard = read_keyboard(None);
+        let keyboard = read_keyboard();
 
         let mut initial_vol = None;
         if let Some(h) = hwnd {
@@ -3152,25 +3149,110 @@ fn reread_keyboard() {
             .unwrap_or_default()
     });
     for slot in slots {
-        let ev = slot.borrow_mut().poll_keyboard(None);
+        let ev = slot.borrow_mut().poll_keyboard();
         if let Some((emit, kb)) = ev {
             emit(Event::Keyboard(kb));
         }
     }
 }
 
-/// Đổi sang bàn phím kế tiếp bằng `Win+Space`, để Windows tự đổi cho mọi app kể cả bộ gõ tiếng Nhật.
-pub fn next_keyboard() {
+fn next_tsf_profile(
+    profiles: &[TF_INPUTPROCESSORPROFILE],
+    active: &TF_INPUTPROCESSORPROFILE,
+) -> Option<TF_INPUTPROCESSORPROFILE> {
+    if profiles.len() < 2 {
+        return None;
+    }
+    let index = profiles.iter().position(|profile| {
+        profile.dwProfileType == active.dwProfileType
+            && profile.langid == active.langid
+            && profile.clsid == active.clsid
+            && profile.guidProfile == active.guidProfile
+            && (profile.dwProfileType != TF_PROFILETYPE_KEYBOARDLAYOUT || profile.hkl == active.hkl)
+    })?;
+    Some(profiles[(index + 1) % profiles.len()])
+}
+
+fn switch_session_profile(foreground: HWND, thread: u32) -> Option<()> {
+    let mut thread_local = BOOL(0);
+    // SAFETY: SPI_GETTHREADLOCALINPUTSETTINGS writes one BOOL.
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETTHREADLOCALINPUTSETTINGS,
+            0,
+            Some((&raw mut thread_local).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .ok()?;
+    }
+    if thread_local.as_bool() {
+        return None;
+    }
+
+    let _com = ComGuard::init();
+    // SAFETY: COM is initialized on this thread, and all TSF buffers live through the calls.
+    unsafe {
+        let manager: ITfInputProcessorProfileMgr =
+            CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_ALL).ok()?;
+        let mut active = TF_INPUTPROCESSORPROFILE::default();
+        manager.GetActiveProfile(&GUID_TFCAT_TIP_KEYBOARD, &mut active).ok()?;
+        if active.langid != (GetKeyboardLayout(thread).0 as usize & 0xffff) as u16 {
+            return None;
+        }
+        let entries = manager.EnumProfiles(0).ok()?;
+        let mut profiles = Vec::new();
+        loop {
+            let mut profile = TF_INPUTPROCESSORPROFILE::default();
+            let mut fetched = 0;
+            entries.Next(std::slice::from_mut(&mut profile), &mut fetched).ok()?;
+            if fetched == 0 {
+                break;
+            }
+            if profile.dwFlags & TF_IPP_FLAG_ENABLED != 0
+                && profile.catid == GUID_TFCAT_TIP_KEYBOARD
+                && matches!(profile.dwProfileType, TF_PROFILETYPE_INPUTPROCESSOR | TF_PROFILETYPE_KEYBOARDLAYOUT)
+            {
+                profiles.push(profile);
+            }
+        }
+        let next = next_tsf_profile(&profiles, &active)?;
+        if foreground != GetForegroundWindow() {
+            return None;
+        }
+        let hkl = if next.dwProfileType == TF_PROFILETYPE_KEYBOARDLAYOUT { next.hkl } else { HKL::default() };
+        manager.ActivateProfile(
+            next.dwProfileType,
+            next.langid,
+            &next.clsid,
+            &next.guidProfile,
+            hkl,
+            TF_IPPMF_FORSESSION | TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE,
+        ).ok()
+    }
+}
+
+/// Cycle the input profile without activating the bar. In per-window mode, let the shell
+/// honour Windows' per-window scope through its normal keyboard shortcut.
+pub fn next_keyboard() -> bool {
+    // SAFETY: The bar is non-activating, so the foreground still receives the user's typing.
+    let foreground = unsafe { GetForegroundWindow() };
+    let Some(thread) = foreground_keyboard_thread(foreground) else { return false };
+    if switch_session_profile(foreground, thread).is_some() {
+        keyboard_changed();
+        return true;
+    }
     let batch = [
         key_input(VK_LWIN, KEYEVENTF_EXTENDEDKEY),
         key_input(VK_SPACE, KEYBD_EVENT_FLAGS(0)),
         key_input(VK_SPACE, KEYEVENTF_KEYUP),
         key_input(VK_LWIN, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP),
     ];
-    // SAFETY: Mảng 4 phần tử INPUT hợp lệ suốt lời gọi đồng bộ SendInput.
-    unsafe {
-        let _ = SendInput(&batch, size_of::<INPUT>() as i32);
-    }
+    // SAFETY: The foreground is rechecked before injecting the complete key sequence.
+    let sent = unsafe {
+        foreground == GetForegroundWindow() && SendInput(&batch, size_of::<INPUT>() as i32) == batch.len() as u32
+    };
+    keyboard_changed();
+    sent
 }
 
 /// Mở Start gốc của Windows bằng phím `Win` (chạy được cả khi taskbar bị ẩn).
@@ -3522,6 +3604,29 @@ mod tests {
         let empty = resolve_privacy_names_with(&bg_only, &procs, 999, &mut bg_pids, exe_name, pkg_name);
         assert!(empty.is_empty());
         assert!(bg_pids.is_empty());
+    }
+
+    #[test]
+    fn cycles_between_telex_profile_and_us_layout() {
+        let telex = TF_INPUTPROCESSORPROFILE {
+            dwProfileType: TF_PROFILETYPE_INPUTPROCESSOR,
+            langid: 0x042a,
+            clsid: GUID::from_u128(0xc2cb2cf0_af47_413e_9780_8bc3a3c16068),
+            guidProfile: GUID::from_u128(0x5fb02ec5_0a77_4684_b4fa_def8a2195628),
+            ..Default::default()
+        };
+        let us = TF_INPUTPROCESSORPROFILE {
+            dwProfileType: TF_PROFILETYPE_KEYBOARDLAYOUT,
+            langid: 0x0409,
+            hkl: HKL(0x0409_0409usize as *mut _),
+            ..Default::default()
+        };
+        let profiles = [telex, us];
+        assert_eq!(next_tsf_profile(&profiles, &telex), Some(us));
+        assert_eq!(next_tsf_profile(&profiles, &us), Some(telex));
+        assert_eq!(next_tsf_profile(&[us], &us), None);
+        let other_tip = TF_INPUTPROCESSORPROFILE { guidProfile: GUID::from_u128(1), ..telex };
+        assert_eq!(next_tsf_profile(&profiles, &other_tip), None);
     }
 
     #[test]
