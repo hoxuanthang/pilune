@@ -68,11 +68,14 @@ impl UiHealth {
         self
     }
 
-    fn keyboard_changed(&self) {
+    fn keyboard_changed(&self, pressed: bool) {
         if self.ping_hwnd != 0 && self.keyboard_msg != 0 {
+            let before = if pressed { crate::status::focused_keyboard_layout() } else { 0 };
             // SAFETY: Post to the UI without waiting inside the low-level hook.
             unsafe {
-                let _ = PostMessageW(Some(HWND(self.ping_hwnd as _)), self.keyboard_msg, WPARAM(0), LPARAM(0));
+                let _ = PostMessageW(
+                    Some(HWND(self.ping_hwnd as _)), self.keyboard_msg, WPARAM(usize::from(pressed)), LPARAM(before),
+                );
             }
         }
     }
@@ -776,7 +779,7 @@ fn handle(k: &KBDLLHOOKSTRUCT, down: bool) -> bool {
         );
         // Báo ngay, vì phím mới có thể bị trả lại ở dưới.
         if out.keyboard_refresh && let Some(health) = health {
-            health.keyboard_changed();
+            health.keyboard_changed(down);
         }
         if out.commit {
             s.tell(Hot::Commit);

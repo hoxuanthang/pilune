@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.109 (fork, 2026-12-30)
+
+- The keyboard indicator follows the focused application's input locale. The bar uses it to choose the next profile, requests a cross-language change from the focused control, and logs the observed result for bar clicks and Win+Space.
+
 ## 0.1.108 (fork, 2026-12-30)
 
 - The keyboard button can cycle between Windows input profiles such as Vietnamese Telex and US English. The bar rereads the keyboard of the focused app after a switch.

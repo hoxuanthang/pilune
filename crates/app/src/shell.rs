@@ -2958,9 +2958,8 @@ impl Shell {
             }
             Effect::OpenStart => status::open_start(),
             Effect::NextKeyboard => {
-                if !status::next_keyboard() {
-                    self.files.log("keyboard", "Windows did not accept the input switch request");
-                }
+                let log = self.files.logger();
+                status::next_keyboard(move |message| log("keyboard", &message));
             }
             Effect::LoadStart => {
                 self.src.repos.refresh();
@@ -3867,7 +3866,14 @@ fn host_window() -> windows::core::Result<HWND> {
 unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_KEYBOARD_REFRESH => {
-            status::keyboard_changed();
+            let log = SHELL.with(|shell| {
+                shell.try_borrow().ok()?.as_ref().map(|shell| shell.files.logger())
+            });
+            if wp.0 != 0 && let Some(log) = log {
+                status::observe_keyboard_shortcut(lp.0, move |message| log("keyboard", &message));
+            } else {
+                status::keyboard_changed();
+            }
             LRESULT(0)
         }
         // Tắt máy hay đăng xuất thì Windows dừng Pilune ngay, không kịp chạy phần dọn thường lệ.
