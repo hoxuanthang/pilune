@@ -106,7 +106,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_POWERSETTINGCHANGE, PostMessageW,
     RegisterClassW, SPI_GETCLIENTAREAANIMATION, SPI_GETTHREADLOCALINPUTSETTINGS, SPI_SETDESKWALLPAPER,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetCoalescableTimer, SetTimer, SystemParametersInfoW,
-    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_INPUTLANGCHANGE,
+    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_INPUTLANGCHANGE, WM_INPUTLANGCHANGEREQUEST,
     WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER,
     WM_WTSSESSION_CHANGE, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
     WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
@@ -122,6 +122,7 @@ const HOST_CLASS: PCWSTR = w!("Pilune.StatusHost");
 const TIMER_CLOCK: usize = 1;
 const TIMER_WALLPAPER: usize = 2;
 const TIMER_KEYBOARD: usize = 3;
+const TIMER_KEYBOARD_IDLE: usize = 4;
 const KEYBOARD_REREAD_MS: u32 = 30;
 const KEYBOARD_SETTLE_MS: u32 = 80;
 const KEYBOARD_SETTLE_READS: u8 = 4;
@@ -333,6 +334,14 @@ fn sync_fg_hook_on_ui_thread() {
         let Some(inner) = borrow.as_mut() else {
             return;
         };
+        // SAFETY: The timer belongs to this host and samples only while a keyboard indicator is needed.
+        unsafe {
+            if need_hook {
+                let _ = SetCoalescableTimer(Some(inner.hwnd), TIMER_KEYBOARD_IDLE, 750, None, 250);
+            } else {
+                let _ = KillTimer(Some(inner.hwnd), TIMER_KEYBOARD_IDLE);
+            }
+        }
         match (need_hook, inner.fg_hook) {
             (true, None) => {
                 // SAFETY: Hook out-of-context chỉ chạy trong vòng lặp tin luồng giao diện khi có >= 2 bàn phím.
@@ -584,6 +593,15 @@ unsafe extern "system" fn host_wnd_proc(
                     }
                 }
                 reread_keyboard();
+                if left == 0 {
+                    finish_keyboard_probe();
+                }
+                return LRESULT(0);
+            }
+            if wparam.0 == TIMER_KEYBOARD_IDLE {
+                if KEYBOARD_READS.get() == 0 {
+                    reread_keyboard();
+                }
                 return LRESULT(0);
             }
             if wparam.0 == TIMER_WALLPAPER {
@@ -2788,37 +2806,50 @@ fn keyboard_layout_count() -> i32 {
     unsafe { GetKeyboardLayoutList(None) }
 }
 
-fn foreground_keyboard_thread(foreground: HWND) -> Option<u32> {
-    if foreground.0.is_null() {
-        return None;
-    }
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct KeyboardTarget {
+    foreground: HWND,
+    focus: HWND,
+    thread: u32,
+}
+
+fn keyboard_target() -> Option<KeyboardTarget> {
     let mut gui = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
-    // SAFETY: The structure is live, and these APIs query windows without changing focus.
+    // SAFETY: The structure is live, and the foreground input queue is queried without changing focus.
     unsafe {
-        let thread = GetWindowThreadProcessId(foreground, None);
-        if thread == 0 {
+        let foreground = GetForegroundWindow();
+        if foreground.0.is_null() {
             return None;
         }
-        if GetGUIThreadInfo(thread, &mut gui).is_ok() && !gui.hwndFocus.0.is_null() {
-            let focused = GetWindowThreadProcessId(gui.hwndFocus, None);
-            if focused != 0 {
-                return Some(focused);
-            }
+        let focus = if GetGUIThreadInfo(0, &mut gui).is_ok() && !gui.hwndFocus.0.is_null() {
+            gui.hwndFocus
+        } else {
+            foreground
+        };
+        let thread = GetWindowThreadProcessId(focus, None);
+        if foreground != GetForegroundWindow() || thread == 0 {
+            return None;
         }
-        Some(thread)
+        Some(KeyboardTarget { foreground, focus, thread })
     }
+}
+
+impl KeyboardTarget {
+    fn layout(self) -> HKL {
+        // SAFETY: This reads the captured thread's input locale without changing it.
+        unsafe { GetKeyboardLayout(self.thread) }
+    }
+}
+
+fn layout_lang(hkl: HKL) -> u16 {
+    (hkl.0 as usize & 0xffff) as u16
 }
 
 fn read_keyboard() -> Option<String> {
     if keyboard_layout_count() <= 1 {
         return None;
     }
-    // SAFETY: These queries read the current foreground window and its input locale.
-    let tid = foreground_keyboard_thread(unsafe { GetForegroundWindow() })?;
-    // SAFETY: Reading the input locale does not change the target thread.
-    let hkl = unsafe { GetKeyboardLayout(tid) };
-    let lang_id = session_active_profile()
-        .map_or((hkl.0 as usize & 0xffff) as u16, |profile| profile.langid);
+    let lang_id = layout_lang(keyboard_target()?.layout());
     if lang_id == 0 {
         return None;
     }
@@ -3170,17 +3201,27 @@ fn reread_keyboard() {
 
 fn next_tsf_profile(
     profiles: &[TF_INPUTPROCESSORPROFILE],
-    active: &TF_INPUTPROCESSORPROFILE,
+    foreground: HKL,
+    active: Option<&TF_INPUTPROCESSORPROFILE>,
 ) -> Option<TF_INPUTPROCESSORPROFILE> {
     if profiles.len() < 2 {
         return None;
     }
-    let index = profiles.iter().position(|profile| {
+    let lang = layout_lang(foreground);
+    let exact_layout = profiles.iter().position(|profile| {
+        profile.dwProfileType == TF_PROFILETYPE_KEYBOARDLAYOUT && profile.hkl == foreground
+    });
+    let active_tip = active.filter(|p| p.dwProfileType == TF_PROFILETYPE_INPUTPROCESSOR && p.langid == lang)
+        .and_then(|active| profiles.iter().position(|profile| {
         profile.dwProfileType == active.dwProfileType
             && profile.langid == active.langid
             && profile.clsid == active.clsid
             && profile.guidProfile == active.guidProfile
-            && (profile.dwProfileType != TF_PROFILETYPE_KEYBOARDLAYOUT || profile.hkl == active.hkl)
+        }));
+    let index = exact_layout.or(active_tip).or_else(|| {
+        let mut language = profiles.iter().enumerate().filter(|(_, p)| p.langid == lang);
+        let (index, _) = language.next()?;
+        language.next().is_none().then_some(index)
     })?;
     Some(profiles[(index + 1) % profiles.len()])
 }
@@ -3211,15 +3252,18 @@ fn active_keyboard_profile(manager: &ITfInputProcessorProfileMgr) -> Option<TF_I
     (profile.langid != 0).then_some(profile)
 }
 
-fn session_active_profile() -> Option<TF_INPUTPROCESSORPROFILE> {
-    if !session_input_mode() {
-        return None;
-    }
-    let _com = ComGuard::init();
-    active_keyboard_profile(&keyboard_profile_manager()?)
+fn unique_loaded_layout(lang: u16) -> Option<HKL> {
+    let count = usize::try_from(keyboard_layout_count()).ok()?;
+    let mut layouts = vec![HKL::default(); count];
+    // SAFETY: The buffer holds as many entries as GetKeyboardLayoutList can write.
+    let written = unsafe { GetKeyboardLayoutList(Some(&mut layouts)) };
+    layouts.truncate(usize::try_from(written).ok()?);
+    let mut matching = layouts.into_iter().filter(|hkl| layout_lang(*hkl) == lang);
+    let layout = matching.next()?;
+    matching.next().is_none().then_some(layout)
 }
 
-fn switch_session_profile(foreground: HWND) -> Option<()> {
+fn switch_session_profile(target: KeyboardTarget, before: HKL) -> Option<String> {
     if !session_input_mode() {
         return None;
     }
@@ -3228,7 +3272,7 @@ fn switch_session_profile(foreground: HWND) -> Option<()> {
     // SAFETY: COM is initialized on this thread, and all TSF buffers live through the calls.
     unsafe {
         let manager = keyboard_profile_manager()?;
-        let active = active_keyboard_profile(&manager)?;
+        let active = active_keyboard_profile(&manager);
         let entries = manager.EnumProfiles(0).ok()?;
         let mut profiles = Vec::new();
         loop {
@@ -3245,9 +3289,9 @@ fn switch_session_profile(foreground: HWND) -> Option<()> {
                 profiles.push(profile);
             }
         }
-        let next = next_tsf_profile(&profiles, &active)?;
-        if foreground != GetForegroundWindow() {
-            return None;
+        let next = next_tsf_profile(&profiles, before, active.as_ref())?;
+        if keyboard_target() != Some(target) || target.layout() != before {
+            return Some("focus or input changed before TSF request".into());
         }
         let hkl = if next.dwProfileType == TF_PROFILETYPE_KEYBOARDLAYOUT { next.hkl } else { HKL::default() };
         // The generated wrapper converts S_FALSE to Ok, but TSF uses it for a disabled profile.
@@ -3260,21 +3304,77 @@ fn switch_session_profile(foreground: HWND) -> Option<()> {
             hkl,
             TF_IPPMF_FORSESSION | TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE,
         );
-        (result == S_OK).then_some(())
+        let mut request = format!("target={:04x} tsf={:#010x}", next.langid, result.0 as u32);
+        // TSF may stage a cross-language TIP until the app actually changes input language.
+        // Trigger that language change in the focused control using an unambiguous loaded HKL.
+        if keyboard_target() == Some(target) && layout_lang(target.layout()) != next.langid
+            && (result == S_OK || next.dwProfileType == TF_PROFILETYPE_KEYBOARDLAYOUT)
+        {
+            let language_layout = if hkl.0.is_null() { unique_loaded_layout(next.langid) } else { Some(hkl) };
+            if let Some(layout) = language_layout {
+                let post = PostMessageW(
+                    Some(target.focus), WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(layout.0 as isize),
+                );
+                match post {
+                    Ok(()) => request.push_str(" focus_request=queued"),
+                    Err(error) => request.push_str(&format!(" focus_request={:#010x}", error.code().0 as u32)),
+                }
+            }
+        }
+        Some(request)
     }
+}
+
+struct KeyboardProbe {
+    target: Option<KeyboardTarget>,
+    before: HKL,
+    request: String,
+    log: Box<dyn FnOnce(String)>,
+}
+
+thread_local! {
+    static KEYBOARD_PROBE: RefCell<Option<KeyboardProbe>> = const { RefCell::new(None) };
+}
+
+fn finish_keyboard_probe() {
+    let Some(probe) = KEYBOARD_PROBE.take() else { return };
+    let after = probe.target.map_or(HKL::default(), KeyboardTarget::layout);
+    let same_focus = probe.target.is_some() && probe.target == keyboard_target();
+    (probe.log)(format!(
+        "{} hkl={:08x}->{:08x} same_focus={same_focus}",
+        probe.request, probe.before.0 as usize, after.0 as usize,
+    ));
+}
+
+fn keyboard_probe(target: Option<KeyboardTarget>, before: HKL, request: String, log: impl FnOnce(String) + 'static) {
+    finish_keyboard_probe();
+    KEYBOARD_PROBE.replace(Some(KeyboardProbe { target, before, request, log: Box::new(log) }));
+    keyboard_changed();
+    if !HOST.with(|host| host.borrow().is_some()) {
+        finish_keyboard_probe();
+    }
+}
+
+pub(crate) fn focused_keyboard_layout() -> isize {
+    keyboard_target().map_or(0, |target| target.layout().0 as isize)
+}
+
+pub fn observe_keyboard_shortcut(before: isize, log: impl FnOnce(String) + 'static) {
+    let target = keyboard_target();
+    keyboard_probe(target, HKL(before as _), "Win+Space passed to Windows".into(), log);
 }
 
 /// Cycle the input profile without activating the bar. In per-window mode, let the shell
 /// honour Windows' per-window scope through its normal keyboard shortcut.
-pub fn next_keyboard() -> bool {
-    // SAFETY: The bar is non-activating, so the foreground still receives the user's typing.
-    let foreground = unsafe { GetForegroundWindow() };
-    if foreground.0.is_null() {
-        return false;
-    }
-    if switch_session_profile(foreground).is_some() {
-        keyboard_changed();
-        return true;
+pub fn next_keyboard(log: impl FnOnce(String) + 'static) {
+    let Some(target) = keyboard_target() else {
+        log("bar: no stable focused input window".into());
+        return;
+    };
+    let before = target.layout();
+    if let Some(request) = switch_session_profile(target, before) {
+        keyboard_probe(Some(target), before, format!("bar: {request}"), log);
+        return;
     }
     let batch = [
         key_input(VK_LWIN, KEYEVENTF_EXTENDEDKEY),
@@ -3283,11 +3383,13 @@ pub fn next_keyboard() -> bool {
         key_input(VK_LWIN, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP),
     ];
     // SAFETY: The foreground is rechecked before injecting the complete key sequence.
-    let sent = unsafe {
-        foreground == GetForegroundWindow() && SendInput(&batch, size_of::<INPUT>() as i32) == batch.len() as u32
+    let sent = if keyboard_target() == Some(target) && target.layout() == before {
+        // SAFETY: The batch is initialized and valid for this synchronous call.
+        unsafe { SendInput(&batch, size_of::<INPUT>() as i32) }
+    } else {
+        0
     };
-    keyboard_changed();
-    sent
+    keyboard_probe(Some(target), before, format!("bar: native fallback events={sent}/{}", batch.len()), log);
 }
 
 /// Mở Start gốc của Windows bằng phím `Win` (chạy được cả khi taskbar bị ẩn).
@@ -3657,11 +3759,14 @@ mod tests {
             ..Default::default()
         };
         let profiles = [telex, us];
-        assert_eq!(next_tsf_profile(&profiles, &telex), Some(us));
-        assert_eq!(next_tsf_profile(&profiles, &us), Some(telex));
-        assert_eq!(next_tsf_profile(&[us], &us), None);
+        let vi_hkl = HKL(0x0409_042ausize as *mut _);
+        assert_eq!(next_tsf_profile(&profiles, vi_hkl, Some(&telex)), Some(us));
+        assert_eq!(next_tsf_profile(&profiles, us.hkl, Some(&telex)), Some(telex));
+        assert_eq!(next_tsf_profile(&profiles, vi_hkl, Some(&us)), Some(us));
+        assert_eq!(next_tsf_profile(&[us], us.hkl, None), None);
         let other_tip = TF_INPUTPROCESSORPROFILE { guidProfile: GUID::from_u128(1), ..telex };
-        assert_eq!(next_tsf_profile(&profiles, &other_tip), None);
+        assert_eq!(next_tsf_profile(&[telex, other_tip, us], vi_hkl, Some(&us)), None);
+        assert_eq!(next_tsf_profile(&[telex, other_tip, us], vi_hkl, Some(&other_tip)), Some(us));
     }
 
     #[test]
