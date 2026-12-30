@@ -122,8 +122,10 @@ const HOST_CLASS: PCWSTR = w!("Pilune.StatusHost");
 const TIMER_CLOCK: usize = 1;
 const TIMER_WALLPAPER: usize = 2;
 const TIMER_KEYBOARD: usize = 3;
-const KEYBOARD_REREAD_MS: u32 = 80;
-const KEYBOARD_REREADS: u8 = 5;
+const KEYBOARD_REREAD_MS: u32 = 30;
+const KEYBOARD_SETTLE_MS: u32 = 80;
+const KEYBOARD_SETTLE_READS: u8 = 4;
+const KEYBOARD_REREADS: u8 = 9;
 const WALLPAPER_DEBOUNCE_MS: u32 = 300;
 const CLOCK_COALESCE_MS: u32 = 500;
 const WM_APP_AUDIO_REBIND: u32 = WM_APP + 1;
@@ -575,6 +577,11 @@ unsafe extern "system" fn host_wnd_proc(
                     unsafe {
                         let _ = KillTimer(Some(hwnd), TIMER_KEYBOARD);
                     }
+                } else if left == KEYBOARD_SETTLE_READS {
+                    // SAFETY: Replace the fast timer on this window with the slower settling timer.
+                    unsafe {
+                        let _ = SetTimer(Some(hwnd), TIMER_KEYBOARD, KEYBOARD_SETTLE_MS, None);
+                    }
                 }
                 reread_keyboard();
                 return LRESULT(0);
@@ -723,6 +730,7 @@ unsafe extern "system" fn host_wnd_proc(
                 wallpaper_touched(hwnd);
             }
             sync_fg_hook_on_ui_thread();
+            let keyboard = read_keyboard();
             let slots = HOST.with(|c| {
                 c.borrow()
                     .as_ref()
@@ -732,7 +740,7 @@ unsafe extern "system" fn host_wnd_proc(
             for slot in slots {
                 let (rm_ev, kb_ev) = {
                     let mut st = slot.borrow_mut();
-                    (st.poll_reduced_motion(), st.poll_keyboard())
+                    (st.poll_reduced_motion(), st.update_keyboard(&keyboard))
                 };
                 if let Some((emit, rm)) = rm_ev {
                     emit(Event::ReducedMotion(rm));
@@ -934,16 +942,15 @@ impl StatusUi {
         Some((self.emit.clone(), reduced))
     }
 
-    fn poll_keyboard(&mut self) -> Option<(Emit, Option<String>)> {
+    fn update_keyboard(&mut self, keyboard: &Option<String>) -> Option<(Emit, Option<String>)> {
         if self.dead.load(Ordering::Acquire) {
             return None;
         }
-        let kbd = read_keyboard();
-        if self.last_keyboard.as_ref() == Some(&kbd) {
+        if self.last_keyboard.as_ref() == Some(keyboard) {
             return None;
         }
-        self.last_keyboard = Some(kbd.clone());
-        Some((self.emit.clone(), kbd))
+        self.last_keyboard = Some(keyboard.clone());
+        Some((self.emit.clone(), keyboard.clone()))
     }
 
     fn rebind_audio(&mut self) -> Option<(Emit, Volume)> {
@@ -2810,13 +2817,14 @@ fn read_keyboard() -> Option<String> {
     let tid = foreground_keyboard_thread(unsafe { GetForegroundWindow() })?;
     // SAFETY: Reading the input locale does not change the target thread.
     let hkl = unsafe { GetKeyboardLayout(tid) };
-    let lang_id = (hkl.0 as usize & 0xFFFF) as u32;
+    let lang_id = session_active_profile()
+        .map_or((hkl.0 as usize & 0xffff) as u16, |profile| profile.langid);
     if lang_id == 0 {
         return None;
     }
     let mut buf = [0u16; 85];
     // SAFETY: Đổi LANGID sang mã BCP-47 (ví dụ "en-US", "vi-VN").
-    let written = unsafe { LCIDToLocaleName(lang_id, Some(&mut buf), 0) };
+    let written = unsafe { LCIDToLocaleName(u32::from(lang_id), Some(&mut buf), 0) };
     if written <= 1 {
         return None;
     }
@@ -3129,7 +3137,7 @@ fn key_input(vk: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS) -> INPUT {
 }
 
 /// Windows báo vừa đổi ngôn ngữ trước khi app đang gõ đổi xong, nên đọc lại thêm vài lần sau đó.
-pub(crate) fn keyboard_changed() {
+pub fn keyboard_changed() {
     sync_fg_hook_on_ui_thread();
     reread_keyboard();
     if let Some(hwnd) = HOST.with(|c| c.borrow().as_ref().map(|h| h.hwnd)) {
@@ -3148,8 +3156,12 @@ fn reread_keyboard() {
             .map(|h| h.status_slots.clone())
             .unwrap_or_default()
     });
+    if slots.is_empty() {
+        return;
+    }
+    let keyboard = read_keyboard();
     for slot in slots {
-        let ev = slot.borrow_mut().poll_keyboard();
+        let ev = slot.borrow_mut().update_keyboard(&keyboard);
         if let Some((emit, kb)) = ev {
             emit(Event::Keyboard(kb));
         }
@@ -3173,32 +3185,50 @@ fn next_tsf_profile(
     Some(profiles[(index + 1) % profiles.len()])
 }
 
-fn switch_session_profile(foreground: HWND, thread: u32) -> Option<()> {
+fn session_input_mode() -> bool {
     let mut thread_local = BOOL(0);
     // SAFETY: SPI_GETTHREADLOCALINPUTSETTINGS writes one BOOL.
-    unsafe {
+    let result = unsafe {
         SystemParametersInfoW(
             SPI_GETTHREADLOCALINPUTSETTINGS,
             0,
             Some((&raw mut thread_local).cast()),
             SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
         )
-        .ok()?;
+    };
+    result.is_ok() && !thread_local.as_bool()
+}
+
+fn keyboard_profile_manager() -> Option<ITfInputProcessorProfileMgr> {
+    // SAFETY: Callers keep COM initialized until the manager is released.
+    unsafe { CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_ALL).ok() }
+}
+
+fn active_keyboard_profile(manager: &ITfInputProcessorProfileMgr) -> Option<TF_INPUTPROCESSORPROFILE> {
+    let mut profile = TF_INPUTPROCESSORPROFILE::default();
+    // SAFETY: The profile is a live output buffer for TSF.
+    unsafe { manager.GetActiveProfile(&GUID_TFCAT_TIP_KEYBOARD, &mut profile).ok()? };
+    (profile.langid != 0).then_some(profile)
+}
+
+fn session_active_profile() -> Option<TF_INPUTPROCESSORPROFILE> {
+    if !session_input_mode() {
+        return None;
     }
-    if thread_local.as_bool() {
+    let _com = ComGuard::init();
+    active_keyboard_profile(&keyboard_profile_manager()?)
+}
+
+fn switch_session_profile(foreground: HWND) -> Option<()> {
+    if !session_input_mode() {
         return None;
     }
 
     let _com = ComGuard::init();
     // SAFETY: COM is initialized on this thread, and all TSF buffers live through the calls.
     unsafe {
-        let manager: ITfInputProcessorProfileMgr =
-            CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_ALL).ok()?;
-        let mut active = TF_INPUTPROCESSORPROFILE::default();
-        manager.GetActiveProfile(&GUID_TFCAT_TIP_KEYBOARD, &mut active).ok()?;
-        if active.langid != (GetKeyboardLayout(thread).0 as usize & 0xffff) as u16 {
-            return None;
-        }
+        let manager = keyboard_profile_manager()?;
+        let active = active_keyboard_profile(&manager)?;
         let entries = manager.EnumProfiles(0).ok()?;
         let mut profiles = Vec::new();
         loop {
@@ -3220,14 +3250,17 @@ fn switch_session_profile(foreground: HWND, thread: u32) -> Option<()> {
             return None;
         }
         let hkl = if next.dwProfileType == TF_PROFILETYPE_KEYBOARDLAYOUT { next.hkl } else { HKL::default() };
-        manager.ActivateProfile(
+        // The generated wrapper converts S_FALSE to Ok, but TSF uses it for a disabled profile.
+        let result = (Interface::vtable(&manager).ActivateProfile)(
+            Interface::as_raw(&manager),
             next.dwProfileType,
             next.langid,
             &next.clsid,
             &next.guidProfile,
             hkl,
             TF_IPPMF_FORSESSION | TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE,
-        ).ok()
+        );
+        (result == S_OK).then_some(())
     }
 }
 
@@ -3236,8 +3269,10 @@ fn switch_session_profile(foreground: HWND, thread: u32) -> Option<()> {
 pub fn next_keyboard() -> bool {
     // SAFETY: The bar is non-activating, so the foreground still receives the user's typing.
     let foreground = unsafe { GetForegroundWindow() };
-    let Some(thread) = foreground_keyboard_thread(foreground) else { return false };
-    if switch_session_profile(foreground, thread).is_some() {
+    if foreground.0.is_null() {
+        return false;
+    }
+    if switch_session_profile(foreground).is_some() {
         keyboard_changed();
         return true;
     }

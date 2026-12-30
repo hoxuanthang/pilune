@@ -33,6 +33,7 @@ pub struct UiHealth {
     last_pong: Arc<AtomicU64>,
     ping_hwnd: isize,
     ping_msg: u32,
+    keyboard_msg: u32,
     foreground: Option<isize>,
 }
 
@@ -42,6 +43,7 @@ impl UiHealth {
             last_pong: Arc::new(AtomicU64::new(now())),
             ping_hwnd,
             ping_msg,
+            keyboard_msg: 0,
             foreground: None,
         }
     }
@@ -52,12 +54,27 @@ impl UiHealth {
             last_pong: Arc::new(AtomicU64::new(last_pong)),
             ping_hwnd: 0,
             ping_msg: 0,
+            keyboard_msg: 0,
             foreground: None,
         }
     }
 
     pub(crate) fn for_helper(hwnd: isize) -> Self {
         Self { foreground: Some(hwnd), ..Self::new(0, 0) }
+    }
+
+    pub fn with_keyboard_message(mut self, message: u32) -> Self {
+        self.keyboard_msg = message;
+        self
+    }
+
+    fn keyboard_changed(&self) {
+        if self.ping_hwnd != 0 && self.keyboard_msg != 0 {
+            // SAFETY: Post to the UI without waiting inside the low-level hook.
+            unsafe {
+                let _ = PostMessageW(Some(HWND(self.ping_hwnd as _)), self.keyboard_msg, WPARAM(0), LPARAM(0));
+            }
+        }
     }
 
     pub fn pong(&self) {
@@ -177,9 +194,10 @@ struct Out {
     mask: Mask,
     /// Trước hết chốt lần chọn cũ, vì tin nhả Alt đã mất.
     commit: bool,
+    keyboard_refresh: bool,
 }
 
-const PASS: Out = Out { block: false, hot: None, mask: Mask::No, commit: false };
+const PASS: Out = Out { block: false, hot: None, mask: Mask::No, commit: false, keyboard_refresh: false };
 const BLOCK: Out = Out { block: true, ..PASS };
 
 fn block(hot: Hot) -> Out {
@@ -197,6 +215,7 @@ struct Machine {
     want: Want,
     /// Lúc bắt đầu nhấn Win, và tới giờ có còn là một lần bấm riêng hay không.
     win: Option<(u64, WinTap)>,
+    keyboard_chord: bool,
     /// Đang giữ Alt để chọn cửa sổ.
     choosing: bool,
     /// Đã nhường lượt Alt này cho Windows do phím che bị từ chối.
@@ -278,6 +297,7 @@ impl Machine {
         Self {
             want,
             win: None,
+            keyboard_chord: false,
             choosing: false,
             alt_pass: false,
             alt_at: [None; 2],
@@ -340,7 +360,15 @@ impl Machine {
             self.alt_pass = false;
         }
         let out = if is_win(vk) {
-            if down { self.win_down(repeat, ms, mods, full) } else { self.win_up(ms) }
+            if down {
+                if !repeat {
+                    self.keyboard_chord = false;
+                }
+                self.win_down(repeat, ms, mods, full)
+            } else {
+                let keyboard_refresh = std::mem::take(&mut self.keyboard_chord);
+                Out { keyboard_refresh, ..self.win_up(ms) }
+            }
         } else {
             if down {
                 self.spoil();
@@ -388,7 +416,11 @@ impl Machine {
             }
         }
         // Lần nhấn mới. Còn dấu của lần trước nghĩa là tin nhả đã mất.
-        let out = if self.choosing {
+        let out = if vk == VK_SPACE && mods == (Mods { win: true, ..Mods::default() }) {
+            // Reserve the system input switcher even when a custom shortcut uses this chord.
+            self.keyboard_chord = true;
+            Out { keyboard_refresh: true, ..PASS }
+        } else if self.choosing {
             self.choose(vk, mods, char)
         } else {
             self.first(vk, mods, audio, ui_alive)
@@ -743,6 +775,9 @@ fn handle(k: &KBDLLHOOKSTRUCT, down: bool) -> bool {
             || if health.is_some_and(|h| h.foreground.is_some()) { None } else { letter(k) },
         );
         // Báo ngay, vì phím mới có thể bị trả lại ở dưới.
+        if out.keyboard_refresh && let Some(health) = health {
+            health.keyboard_changed();
+        }
         if out.commit {
             s.tell(Hot::Commit);
         }
@@ -971,7 +1006,7 @@ impl Keys {
         health: Option<UiHealth>,
         on: impl Fn(Hot) + Send + 'static,
     ) -> io::Result<Self> {
-        if !want.any() {
+        if !want.any() && health.as_ref().is_none_or(|h| h.keyboard_msg == 0) {
             return Ok(Self { id: 0, hook: None, dispatch: None });
         }
         // Kênh có sẵn chỗ, nên gửi từ hook không phải cấp phát.
@@ -1221,6 +1256,29 @@ mod tests {
 
     const NEXT: Option<Hot> = Some(Hot::Switch { back: false });
     const PREV: Option<Hot> = Some(Hot::Switch { back: true });
+
+    #[test]
+    fn win_space_passes_and_refreshes_even_with_a_conflicting_shortcut() {
+        for win in [VK_LWIN, VK_RWIN] {
+            let mut b = Board::new(Want {
+                win: true,
+                disable_game_win: true,
+                terminal: VK_SPACE.0,
+                snap: pilune_core::snap::parse_shortcut("Win+Space"),
+                ..Want::default()
+            });
+            b.full = true;
+            let refresh = Out { keyboard_refresh: true, ..PASS };
+            assert_eq!(b.down(win), PASS);
+            assert_eq!(b.down(VK_SPACE), refresh);
+            assert_eq!(b.down(VK_SPACE), PASS);
+            assert_eq!(b.up(VK_SPACE), PASS);
+            assert_eq!(b.down(VK_SPACE), refresh);
+            assert_eq!(b.up(win), refresh);
+            assert_eq!(b.up(VK_SPACE), PASS);
+            b.idle();
+        }
+    }
 
     #[test]
     fn win_tap() {
